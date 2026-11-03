@@ -99,7 +99,51 @@ class AudioDownloadManager(private val context: Context) {
             val ua = streamInfo.userAgent.ifBlank { InnertubeResolver.UA_VISIONOS }
             var downloadSuccess = false
 
-            if (totalBytes > 256 * 1024) {
+            // 1. Önce Yüksek Hızlı Doğrudan Akış (Direct Stream + 256KB Buffer) Dene
+            try {
+                val req = Request.Builder()
+                    .url(streamInfo.url)
+                    .header("User-Agent", ua)
+                    .header("Accept", "*/*")
+                    .build()
+
+                client.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val body = resp.body
+                        if (body != null) {
+                            val streamTotal = if (totalBytes > 0) totalBytes else body.contentLength()
+                            var streamRead = 0L
+                            var lastUiMs = 0L
+                            body.byteStream().use { inStream ->
+                                java.io.BufferedOutputStream(FileOutputStream(tempFile), 256 * 1024).use { outStream ->
+                                    val buffer = ByteArray(256 * 1024)
+                                    while (isActive) {
+                                        val read = inStream.read(buffer)
+                                        if (read == -1) break
+                                        outStream.write(buffer, 0, read)
+                                        streamRead += read
+                                        val now = System.currentTimeMillis()
+                                        if (now - lastUiMs > 90 && streamTotal > 0) {
+                                            lastUiMs = now
+                                            val pct = ((streamRead.toDouble() / streamTotal) * 100).toInt().coerceIn(2, 99)
+                                            _currentProgress.value = DownloadProgress(title, pct, isRunning = true, headline = activeHeadline)
+                                        }
+                                    }
+                                    outStream.flush()
+                                }
+                            }
+                            if (tempFile.length() > 64 * 1024) {
+                                downloadSuccess = true
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                downloadSuccess = false
+            }
+
+            // 2. Yedek Olarak Çok Parçalı Range Akışını Çalıştır
+            if (!downloadSuccess && totalBytes > 256 * 1024) {
                 try {
                     RandomAccessFile(tempFile, "rw").use { raf ->
                         raf.setLength(totalBytes)
@@ -137,47 +181,6 @@ class AudioDownloadManager(private val context: Context) {
                     downloadSuccess = true
                 } catch (_: Exception) {
                     downloadSuccess = false
-                }
-            }
-
-            // Çok parçalı Range isteği herhangi bir sebepten başarısız olursa temiz tekil akışla tamamla
-            if (!downloadSuccess) {
-                val req = Request.Builder()
-                    .url(streamInfo.url)
-                    .header("User-Agent", ua)
-                    .header("Accept", "*/*")
-                    .build()
-
-                client.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        _currentProgress.value = DownloadProgress(title, 0, isRunning = false, error = "İndirme hatası: HTTP ${resp.code}", headline = activeHeadline)
-                        return@withContext false
-                    }
-                    val body = resp.body ?: run {
-                        _currentProgress.value = DownloadProgress(title, 0, isRunning = false, error = "Gelen veri boş", headline = activeHeadline)
-                        return@withContext false
-                    }
-                    val streamTotal = if (totalBytes > 0) totalBytes else body.contentLength()
-                    var streamRead = 0L
-                    var lastUiMs = 0L
-                    body.byteStream().use { inStream ->
-                        FileOutputStream(tempFile).use { outStream ->
-                            val buffer = ByteArray(128 * 1024)
-                            while (isActive) {
-                                val read = inStream.read(buffer)
-                                if (read == -1) break
-                                outStream.write(buffer, 0, read)
-                                streamRead += read
-                                val now = System.currentTimeMillis()
-                                if (now - lastUiMs > 75 && streamTotal > 0) {
-                                    lastUiMs = now
-                                    val pct = ((streamRead.toDouble() / streamTotal) * 100).toInt().coerceIn(2, 99)
-                                    _currentProgress.value = DownloadProgress(title, pct, isRunning = true, headline = activeHeadline)
-                                }
-                            }
-                            outStream.flush()
-                        }
-                    }
                 }
             }
 

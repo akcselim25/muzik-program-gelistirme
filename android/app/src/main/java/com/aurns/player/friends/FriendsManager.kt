@@ -261,6 +261,17 @@ class FriendsManager(private val context: Context) {
         }
     }
 
+    private fun getExternalFriendsBackupFile(): File? {
+        return try {
+            val musicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC)
+            val aurnsDir = File(musicDir, "Aurns")
+            if (!aurnsDir.exists()) aurnsDir.mkdirs()
+            File(aurnsDir, ".aurns_friends.json")
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun readIdentityTriple(file: File?): Triple<String, String, String>? {
         if (file == null || !file.exists()) return null
         return try {
@@ -331,7 +342,25 @@ class FriendsManager(private val context: Context) {
         _myTag.value = fullTag
         persistIdentityEverywhere(myFixedId, resolvedName, fullTag)
 
-        val friendsJson = prefs.getString("friends_json", "[]") ?: "[]"
+        var friendsJson = prefs.getString("friends_json", "[]") ?: "[]"
+        var pendingJson = prefs.getString("pending_json", "[]") ?: "[]"
+
+        // Eğer SharedPreferences boşsa (uygulama yeni kurulduysa / güncellendiyse), harici yedekten kurtar!
+        if (friendsJson == "[]" || pendingJson == "[]") {
+            try {
+                val extFile = getExternalFriendsBackupFile()
+                if (extFile != null && extFile.exists()) {
+                    val root = JSONObject(extFile.readText())
+                    if (friendsJson == "[]") {
+                        friendsJson = root.optJSONArray("friends")?.toString() ?: "[]"
+                    }
+                    if (pendingJson == "[]") {
+                        pendingJson = root.optJSONArray("pending")?.toString() ?: "[]"
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+
         val fList = mutableListOf<FriendItem>()
         try {
             val arr = JSONArray(friendsJson)
@@ -346,7 +375,6 @@ class FriendsManager(private val context: Context) {
         } catch (_: Exception) {}
         _friends.value = fList
 
-        val pendingJson = prefs.getString("pending_json", "[]") ?: "[]"
         val pList = mutableListOf<FriendRequest>()
         try {
             val arr = JSONArray(pendingJson)
@@ -407,10 +435,23 @@ class FriendsManager(private val context: Context) {
                 put("name", p.name)
             })
         }
+
+        val fStr = fArr.toString()
+        val pStr = pArr.toString()
+
         prefs.edit()
-            .putString("friends_json", fArr.toString())
-            .putString("pending_json", pArr.toString())
+            .putString("friends_json", fStr)
+            .putString("pending_json", pStr)
             .apply()
+
+        // Uygulama silinse dahi arkadaşlar ASLA kaybolmasın: harici Music/Aurns klasörüne yedekle!
+        try {
+            val root = JSONObject().apply {
+                put("friends", fArr)
+                put("pending", pArr)
+            }
+            getExternalFriendsBackupFile()?.writeText(root.toString())
+        } catch (_: Exception) {}
     }
 
     private fun roomTopic(jamId: String): String = "seloplayer/jam/$jamId"

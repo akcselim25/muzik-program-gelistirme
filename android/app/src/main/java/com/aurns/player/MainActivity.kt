@@ -37,6 +37,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.ui.zIndex
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
@@ -293,7 +295,8 @@ class MainActivity : ComponentActivity() {
                         hiddenTrackIds.add(track.id)
                         removeTrackEntryById(track.id)
                     },
-                    onDeleteTrackFromDevice = { track -> deleteTrackFromDevice(track) }
+                    onDeleteTrackFromDevice = { track -> deleteTrackFromDevice(track) },
+                    onMoveTrack = { from, to -> moveTrack(from, to) }
                 )
             }
         }
@@ -628,6 +631,19 @@ class MainActivity : ComponentActivity() {
             currentTrackIndex -= 1
         }
         tracks.removeAt(idx)
+    }
+
+    private fun moveTrack(fromIndex: Int, toIndex: Int) {
+        if (fromIndex !in tracks.indices || toIndex !in tracks.indices || fromIndex == toIndex) return
+        val playingTrackId = tracks.getOrNull(currentTrackIndex)?.id
+        val item = tracks.removeAt(fromIndex)
+        tracks.add(toIndex, item)
+        if (playingTrackId != null) {
+            val newIdx = tracks.indexOfFirst { it.id == playingTrackId }
+            if (newIdx != -1) {
+                currentTrackIndex = newIdx
+            }
+        }
     }
 
     private fun initMediaController() {
@@ -1130,7 +1146,8 @@ fun MainScreen(
     onClearTracks: () -> Unit,
     onShareSingleTrack: (Track) -> Unit,
     onRemoveTrackFromList: (Track) -> Unit,
-    onDeleteTrackFromDevice: (Track) -> Unit
+    onDeleteTrackFromDevice: (Track) -> Unit,
+    onMoveTrack: (Int, Int) -> Unit
 ) {
     val context = LocalContext.current
     var isDrawerOpen by remember { mutableStateOf(false) }
@@ -1143,6 +1160,10 @@ fun MainScreen(
     var contextMenuTrack by remember { mutableStateOf<Track?>(null) }
     var confirmDeleteTrack by remember { mutableStateOf<Track?>(null) }
     var searchQuery by remember { mutableStateOf("") }
+
+    var draggingTrackId by remember { mutableStateOf<Long?>(null) }
+    var dragOffsetY by remember { mutableStateOf(0f) }
+    val itemHeightPx = with(androidx.compose.ui.platform.LocalDensity.current) { 56.dp.toPx() }
 
     val dlProgress by downloadManager.currentProgress.collectAsState()
     val jamState by friendsManager.jamState.collectAsState()
@@ -1626,18 +1647,46 @@ fun MainScreen(
                 ) {
                     itemsIndexed(filteredTracks, key = { _, track -> track.id }) { index, track ->
                         val isCurrent = (track.id == currentPlayingTrackId)
+                        val isDragging = (track.id == draggingTrackId)
                         TrackRowItem(
                             index = index,
                             track = track,
                             isCurrent = isCurrent,
                             isPlaying = isPlaying,
+                            isDragging = isDragging,
+                            dragOffsetY = if (isDragging) dragOffsetY else 0f,
                             onClick = {
                                 val realIndex = tracks.indexOfFirst { it.id == track.id }
                                 if (realIndex != -1) {
                                     onPlayTrack(realIndex)
                                 }
                             },
-                            onOpenMenu = { contextMenuTrack = track }
+                            onOpenMenu = { contextMenuTrack = track },
+                            onDragStart = {
+                                if (searchQuery.isBlank()) {
+                                    draggingTrackId = track.id
+                                    dragOffsetY = 0f
+                                }
+                            },
+                            onDragDelta = { deltaY ->
+                                if (searchQuery.isBlank()) {
+                                    dragOffsetY += deltaY
+                                    val curIdx = tracks.indexOfFirst { it.id == draggingTrackId }
+                                    if (curIdx != -1) {
+                                        if (dragOffsetY > itemHeightPx && curIdx < tracks.lastIndex) {
+                                            onMoveTrack(curIdx, curIdx + 1)
+                                            dragOffsetY -= itemHeightPx
+                                        } else if (dragOffsetY < -itemHeightPx && curIdx > 0) {
+                                            onMoveTrack(curIdx, curIdx - 1)
+                                            dragOffsetY += itemHeightPx
+                                        }
+                                    }
+                                }
+                            },
+                            onDragEnd = {
+                                draggingTrackId = null
+                                dragOffsetY = 0f
+                            }
                         )
                     }
                 }
@@ -1876,6 +1925,43 @@ fun MainScreen(
                         val tr = selectedTrack
                         contextMenuTrack = null
                         onShareSingleTrack(tr)
+                    }
+
+                    val realIdxForMove = tracks.indexOfFirst { it.id == selectedTrack.id }
+                    if (realIdxForMove > 0) {
+                        TrackContextActionRow(
+                            icon = Icons.Default.ArrowUpward,
+                            label = "Bir Yukarı Taşı",
+                            tint = AccentOrange
+                        ) {
+                            val cur = tracks.indexOfFirst { it.id == selectedTrack.id }
+                            contextMenuTrack = null
+                            if (cur > 0) onMoveTrack(cur, cur - 1)
+                        }
+                    }
+
+                    if (realIdxForMove in 0 until tracks.lastIndex) {
+                        TrackContextActionRow(
+                            icon = Icons.Default.ArrowDownward,
+                            label = "Bir Aşağı Taşı",
+                            tint = AccentOrange
+                        ) {
+                            val cur = tracks.indexOfFirst { it.id == selectedTrack.id }
+                            contextMenuTrack = null
+                            if (cur in 0 until tracks.lastIndex) onMoveTrack(cur, cur + 1)
+                        }
+                    }
+
+                    if (realIdxForMove > 0) {
+                        TrackContextActionRow(
+                            icon = Icons.Default.VerticalAlignTop,
+                            label = "En Başa Al",
+                            tint = AccentPink
+                        ) {
+                            val cur = tracks.indexOfFirst { it.id == selectedTrack.id }
+                            contextMenuTrack = null
+                            if (cur > 0) onMoveTrack(cur, 0)
+                        }
                     }
 
                     TrackContextActionRow(
@@ -3230,8 +3316,13 @@ fun TrackRowItem(
     track: Track,
     isCurrent: Boolean,
     isPlaying: Boolean,
+    isDragging: Boolean = false,
+    dragOffsetY: Float = 0f,
     onClick: () -> Unit,
-    onOpenMenu: () -> Unit
+    onOpenMenu: () -> Unit,
+    onDragStart: () -> Unit = {},
+    onDragDelta: (Float) -> Unit = {},
+    onDragEnd: () -> Unit = {}
 ) {
     val (songName, artistName) = remember(track.id, track.title, track.artist) {
         splitDisplaySongAndArtist(track)
@@ -3242,21 +3333,30 @@ fun TrackRowItem(
             .fillMaxWidth()
             .padding(horizontal = 8.dp, vertical = 1.dp)
             .height(54.dp)
+            .zIndex(if (isDragging) 10f else 1f)
+            .graphicsLayer {
+                translationY = if (isDragging) dragOffsetY else 0f
+                scaleX = if (isDragging) 1.025f else 1.0f
+                scaleY = if (isDragging) 1.025f else 1.0f
+                shadowElevation = if (isDragging) 16f else 0f
+            }
             .clip(RoundedCornerShape(11.dp))
             .then(
-                if (isCurrent) {
-                    Modifier
+                when {
+                    isDragging -> Modifier
+                        .background(Color(0xFF2E192D))
+                        .border(1.5.dp, Brush.horizontalGradient(listOf(AccentOrange, AccentPink)), RoundedCornerShape(11.dp))
+                    isCurrent -> Modifier
                         .background(Color(0xFF1A121C))
                         .border(1.dp, AccentPink.copy(alpha = 0.42f), RoundedCornerShape(11.dp))
-                } else {
-                    Modifier
+                    else -> Modifier
                 }
             )
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onOpenMenu
             )
-            .padding(start = 8.dp, end = 4.dp),
+            .padding(start = 8.dp, end = 2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
@@ -3294,23 +3394,6 @@ fun TrackRowItem(
             )
         }
 
-        if (isCurrent) {
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = Color(0xFF20121E),
-                border = BorderStroke(1.dp, AccentPink.copy(alpha = 0.65f)),
-                modifier = Modifier.padding(end = 6.dp)
-            ) {
-                Text(
-                    text = if (isPlaying) "ÇALIYOR" else "DURAKLAT",
-                    color = AccentOrange,
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                )
-            }
-        }
-
         if (track.durationSec > 0) {
             Text(
                 text = "%d:%02d".format(track.durationSec / 60, track.durationSec % 60),
@@ -3319,12 +3402,37 @@ fun TrackRowItem(
             )
         }
 
-        IconButton(onClick = onOpenMenu, modifier = Modifier.size(30.dp)) {
+        IconButton(onClick = onOpenMenu, modifier = Modifier.size(28.dp)) {
             Icon(
                 Icons.Default.MoreVert,
                 contentDescription = "Parça Seçenekleri",
                 tint = TextMuted,
                 modifier = Modifier.size(16.dp)
+            )
+        }
+
+        // Basılı tutup akıcı sürükleme tutamacı (Drag Handle)
+        Box(
+            modifier = Modifier
+                .size(30.dp)
+                .pointerInput(track.id) {
+                    detectDragGesturesAfterLongPress(
+                        onDragStart = { onDragStart() },
+                        onDrag = { change, dragAmount ->
+                            change.consume()
+                            onDragDelta(dragAmount.y)
+                        },
+                        onDragEnd = { onDragEnd() },
+                        onDragCancel = { onDragEnd() }
+                    )
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                Icons.Default.DragHandle,
+                contentDescription = "Sırayı Değiştir",
+                tint = if (isDragging) AccentOrange else TextMuted.copy(alpha = 0.5f),
+                modifier = Modifier.size(17.dp)
             )
         }
     }
