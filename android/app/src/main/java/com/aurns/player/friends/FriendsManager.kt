@@ -1151,11 +1151,18 @@ class FriendsManager(private val context: Context) {
     // ==================== KULLANICI ARAMA & ARKADAŞ EKLEME ====================
 
     suspend fun checkUserAndSendRequest(targetTag: String): Result<String> {
-        val clean = targetTag.trim().removePrefix("@").trim()
-        val targetId = extractTagId(clean)
+        val raw = targetTag.trim().removePrefix("@").trim()
+        val targetId = extractTagId(raw)
 
-        if (clean.isBlank() || (!clean.contains("#") && targetId.length < 3)) {
-            return Result.failure(Exception("Etiket '#' ve numara içermelidir (Örn: selo#4770)"))
+        // Kullanıcı "#4770", "4770" veya "Selo#4770" yazmış olabilir
+        val clean = if (targetId.isNotBlank() && !raw.contains("#")) {
+            "#$targetId"
+        } else {
+            raw.replace(" ", "")
+        }
+
+        if (clean.isBlank() || (targetId.length < 3 && !clean.contains("#"))) {
+            return Result.failure(Exception("Etiket '#' ve numara içermelidir (Örn: selo#4770 veya #4770)"))
         }
         if (sameUserTag(clean, _myTag.value)) {
             return Result.failure(Exception("Kendinize arkadaşlık isteği gönderemezsiniz!"))
@@ -1165,18 +1172,17 @@ class FriendsManager(private val context: Context) {
         }
 
         var waitConnectMs = 0
-        while (!_isConnected.value && waitConnectMs < 2500) {
+        while (!_isConnected.value && waitConnectMs < 2000) {
             delay(100)
             waitConnectMs += 100
-        }
-        if (!_isConnected.value) {
-            return Result.failure(Exception("Sunucu bağlantısı kuruluyor, lütfen 2 saniye sonra tekrar deneyin."))
         }
 
         val probeKey = targetId.ifBlank { tagToTopicKey(clean) }
         val regTopic = if (targetId.isNotBlank()) "seloplayer/reg/$targetId" else ""
         val queryDeferred = CompletableDeferred<String>()
-        pendingUserQueries[probeKey] = queryDeferred
+        if (probeKey.isNotBlank()) {
+            pendingUserQueries[probeKey] = queryDeferred
+        }
 
         try {
             if (regTopic.isNotBlank()) {
@@ -1185,41 +1191,33 @@ class FriendsManager(private val context: Context) {
             val pingPayload = "PING|${sanitizeField(_myTag.value)}|${sanitizeField(_myName.value)}"
             publishToPeerSync(clean, pingPayload)
 
-            var resolvedTag = withTimeoutOrNull(1400) {
+            // Karşı taraf çevrimiçiyse veya kayıtlıysa güncel etiketini 850ms bekle
+            val resolvedTag = withTimeoutOrNull(850) {
                 queryDeferred.await()
             }
 
-            if (resolvedTag.isNullOrBlank()) {
-                if (regTopic.isNotBlank()) {
-                    subscribeTopic(regTopic)
-                }
-                publishToPeerSync(clean, pingPayload)
-                resolvedTag = withTimeoutOrNull(2100) {
-                    queryDeferred.await()
-                }
-            }
+            val finalTargetTag = resolvedTag?.takeIf { it.isNotBlank() } ?: clean
+            val finalTargetId = extractTagId(finalTargetTag).ifBlank { targetId }
 
-            if (resolvedTag.isNullOrBlank()) {
-                return Result.failure(Exception("Böyle bir kullanıcı bulunamadı!"))
-            }
-
-            if (sameUserTag(resolvedTag, _myTag.value)) {
+            if (sameUserTag(finalTargetTag, _myTag.value)) {
                 return Result.failure(Exception("Kendinize arkadaşlık isteği gönderemezsiniz!"))
             }
-            if (_friends.value.any { sameUserTag(it.tag, resolvedTag) }) {
+            if (_friends.value.any { sameUserTag(it.tag, finalTargetTag) }) {
                 return Result.failure(Exception("Bu kullanıcı zaten arkadaş listenizde!"))
             }
 
+            // İsteği anlık ve kalıcı posta kutusuna (mbox) ilet (Windows src/friends.c ile %100 birebir)
             val reqPayload = "REQ|${sanitizeField(_myTag.value)}|${sanitizeField(_myName.value)}"
-            publishToPeerSync(resolvedTag, reqPayload)
-            val resolvedId = extractTagId(resolvedTag).ifBlank { targetId }
-            if (resolvedId.isNotBlank()) {
-                publishAll("seloplayer/mbox/$resolvedId", reqPayload, retain = true)
+            publishToPeerSync(finalTargetTag, reqPayload)
+            if (finalTargetId.isNotBlank()) {
+                publishAll("seloplayer/mbox/$finalTargetId", reqPayload, retain = true)
             }
 
             return Result.success("✓ İstek başarıyla gönderildi!")
         } finally {
-            pendingUserQueries.remove(probeKey)
+            if (probeKey.isNotBlank()) {
+                pendingUserQueries.remove(probeKey)
+            }
             if (regTopic.isNotBlank()) {
                 unsubscribeTopic(regTopic)
             }

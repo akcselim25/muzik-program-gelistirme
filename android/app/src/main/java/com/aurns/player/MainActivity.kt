@@ -1229,16 +1229,19 @@ fun MainScreen(
 
         Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
 
-            // 1. ÜST ÇUBUK (HEADER - Windows ΛURNS ile %100 Birebir)
+            // 1. ÜST ÇUBUK (HEADER - Windows ΛURNS ile %100 Birebir, Sıkışmayan Kompakt Düzen)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(56.dp)
+                    .height(52.dp)
                     .background(BgSurface)
-                    .padding(horizontal = 12.dp),
+                    .padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = { isDrawerOpen = true }) {
+                IconButton(
+                    onClick = { isDrawerOpen = true },
+                    modifier = Modifier.size(38.dp)
+                ) {
                     Box {
                         Icon(Icons.Default.Menu, contentDescription = "Menü", tint = TextWhite)
                         if (pendingRequests.isNotEmpty()) {
@@ -1259,18 +1262,19 @@ fun MainScreen(
                     painter = painterResource(id = R.drawable.app_logo),
                     contentDescription = "ΛURNS Logo",
                     modifier = Modifier
-                        .size(28.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                        .size(24.dp)
+                        .clip(RoundedCornerShape(5.dp))
                 )
 
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(6.dp))
 
                 Text(
-                    text = "Λ U R N S",
-                    fontSize = 18.sp,
+                    text = "ΛURNS",
+                    fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,
                     color = TextWhite,
-                    letterSpacing = 2.5.sp
+                    letterSpacing = 1.2.sp,
+                    maxLines = 1
                 )
 
                 Spacer(modifier = Modifier.weight(1f))
@@ -1282,13 +1286,13 @@ fun MainScreen(
                         openedFriendsFromDrawer = false
                         isFriendsPanelOpen = true
                     },
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(14.dp),
                     color = BgCard,
                     border = BorderStroke(1.dp, if (roomActiveOrInviting) AccentPink else BorderDark),
-                    modifier = Modifier.padding(end = 8.dp)
+                    modifier = Modifier.padding(end = 6.dp)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box {
@@ -1296,7 +1300,7 @@ fun MainScreen(
                                 Icons.Default.Groups,
                                 contentDescription = null,
                                 tint = if (roomActiveOrInviting) AccentPink else AccentOrange,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(15.dp)
                             )
                             if (pendingRequests.isNotEmpty()) {
                                 Box(
@@ -1316,8 +1320,9 @@ fun MainScreen(
                                 else -> "Arkadaşlar"
                             },
                             color = TextWhite,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
                         )
                     }
                 }
@@ -1325,26 +1330,27 @@ fun MainScreen(
                 // [+ İndir] Butonu
                 Surface(
                     onClick = { isDownloadSheetOpen = true },
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(14.dp),
                     color = BgCard,
                     border = BorderStroke(1.dp, Brush.horizontalGradient(listOf(AccentOrange, AccentPink)))
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
                             Icons.Default.Add,
                             contentDescription = null,
                             tint = AccentOrange,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(15.dp)
                         )
-                        Spacer(modifier = Modifier.width(4.dp))
+                        Spacer(modifier = Modifier.width(3.dp))
                         Text(
                             text = "İndir",
                             color = TextWhite,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
                         )
                     }
                 }
@@ -1769,9 +1775,9 @@ fun MainScreen(
                             ) {
                                 Icon(Icons.Default.FolderOpen, contentDescription = null, tint = AccentOrange)
                                 Spacer(modifier = Modifier.width(10.dp))
-                                Column {
-                                    Text("Belirli Klasör Seç", color = TextWhite, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                                    Text("Yalnızca seçtiğiniz klasördeki ses dosyalarını yükler", color = TextMuted, fontSize = 11.sp)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Belirli Klasör Seç", color = TextWhite, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                    Text("Yalnızca seçilen klasördeki parçaları yükler", color = TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }
@@ -1790,9 +1796,9 @@ fun MainScreen(
                             ) {
                                 Icon(Icons.Default.LibraryMusic, contentDescription = null, tint = AccentPink)
                                 Spacer(modifier = Modifier.width(10.dp))
-                                Column {
-                                    Text("Tüm Cihaz Müziklerini Tara", color = TextWhite, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                                    Text("İndirilenler ve tüm yerel müzik klasörlerini birleştirir", color = TextMuted, fontSize = 11.sp)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Tüm Cihaz Müziklerini Tara", color = TextWhite, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                    Text("İndirilen ve yerel tüm müzikleri tarar", color = TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }
@@ -2672,7 +2678,7 @@ fun FriendsPanelScreen(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Arkadaşının etiketini yaz (ör. Ahmet#4821)",
+                            text = "Arkadaşının etiketini yaz (ör. Ahmet#4821 veya #4821)",
                             color = TextMuted,
                             fontSize = 12.sp
                         )
@@ -2685,7 +2691,7 @@ fun FriendsPanelScreen(
                                 addTagInput = it.take(30)
                                 checkStatusMessage = null
                             },
-                            placeholder = { Text("KullanıcıAdı#1234", color = TextMuted) },
+                            placeholder = { Text("KullanıcıAdı#1234 veya #1234", color = TextMuted) },
                             singleLine = true,
                             enabled = !isCheckingUser,
                             modifier = Modifier.fillMaxWidth(),
