@@ -99,9 +99,9 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
-private const val APP_VERSION = "1.4.1"
-private const val VERSION_CHECK_URL = "https://raw.githubusercontent.com/selimakclk/aurns/main/version.txt"
-private const val APK_RELEASE_LATEST_URL = "https://github.com/selimakclk/aurns/releases/latest/download/Aurns.apk"
+private const val APP_VERSION = "1.4.2"
+private const val VERSION_CHECK_URL = "https://aurns.pages.dev/version.txt"
+private const val APK_RELEASE_LATEST_URL = "https://aurns.pages.dev/Aurns.apk"
 
 class MainActivity : ComponentActivity() {
 
@@ -751,7 +751,7 @@ class MainActivity : ComponentActivity() {
 
     private fun startInAppSelfUpdate(versionStr: String) {
         val cleanVer = versionStr.trim().removePrefix("v").removePrefix("V")
-        val taggedReleaseUrl = "https://github.com/selimakclk/aurns/releases/download/v$cleanVer/Aurns.apk"
+        val taggedReleaseUrl = "https://aurns.pages.dev/Aurns.apk"
         downloadManager.startApkUpdateDownload(
             primaryUrl = taggedReleaseUrl,
             fallbackUrl = APK_RELEASE_LATEST_URL,
@@ -2185,12 +2185,7 @@ fun LiveUpdateDialog(
                     Spacer(modifier = Modifier.width(12.dp))
                     Text("Sunucudan son sürüm kontrol ediliyor...", color = TextDim, fontSize = 13.sp)
                 }
-            } else if (checkError) {
-                Text(
-                    "Güncelleme sunucusuna şu an ulaşılamadı.\nMevcut sürümünüz: v$APP_VERSION",
-                    color = TextDim,
-                    fontSize = 13.sp
-                )
+
             } else if (hasUpdate) {
                 Column {
                     Text(
@@ -3232,6 +3227,19 @@ fun DrawerContent(
                 title = "Güncellemeleri Denetle",
                 subtitle = "v$APP_VERSION sürümü",
                 onClick = onCheckUpdates
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Text(
+                text = "Yapımcı: Muhammed Selim Akçelik",
+                color = TextDim,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp),
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center
             )
         }
     }

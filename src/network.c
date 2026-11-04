@@ -26,8 +26,8 @@ typedef struct {
 } DedupEntry;
 
 static BrokerSlot g_brokers[BROKER_COUNT] = {
-    { "broker.emqx.io",   INVALID_SOCKET, NULL, FALSE, 0 },
-    { "broker.hivemq.com", INVALID_SOCKET, NULL, FALSE, 1 }
+    { "broker.hivemq.com", INVALID_SOCKET, NULL, FALSE, 0 },
+    { "broker.emqx.io",   INVALID_SOCKET, NULL, FALSE, 1 }
 };
 
 static HWND             g_hNotifyWnd = NULL;

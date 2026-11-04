@@ -4,14 +4,39 @@
 #include <string.h>
 #include "config.h"
 
+static BOOL GetAppDataConfigPath(wchar_t *outPath, int maxLen) {
+    if (!outPath || maxLen < MAX_PATH) return FALSE;
+    wchar_t appData[MAX_PATH] = {0};
+    if (!GetEnvironmentVariableW(L"APPDATA", appData, MAX_PATH - 1) || !appData[0]) {
+        return FALSE;
+    }
+    wchar_t dirPath[MAX_PATH];
+    _snwprintf(dirPath, MAX_PATH - 1, L"%s\\Aurns", appData);
+    dirPath[MAX_PATH - 1] = L'\0';
+    CreateDirectoryW(dirPath, NULL);
+    _snwprintf(outPath, maxLen - 1, L"%s\\Aurns\\config.json", appData);
+    outPath[maxLen - 1] = L'\0';
+    return TRUE;
+}
+
 void Config_Load(AppConfig *cfg, const wchar_t *configPath) {
     if (!cfg) return;
     cfg->lastFolder[0] = L'\0';
     cfg->volume = 80;
     cfg->shuffle = 0;
     cfg->repeat = 0;
+    cfg->jamKeepDownloads = 1;
 
     FILE *f = _wfopen(configPath, L"rb");
+    if (!f) {
+        wchar_t appDataPath[MAX_PATH] = {0};
+        if (GetAppDataConfigPath(appDataPath, MAX_PATH)) {
+            f = _wfopen(appDataPath, L"rb");
+            if (f) {
+                CopyFileW(appDataPath, configPath, FALSE);
+            }
+        }
+    }
     if (!f) return;
 
     fseek(f, 0, SEEK_END);
@@ -89,6 +114,15 @@ void Config_Load(AppConfig *cfg, const wchar_t *configPath) {
         }
     }
 
+    // "jam_keep_downloads": 0 or 1
+    char *jamKey = strstr(buf, "\"jam_keep_downloads\"");
+    if (jamKey) {
+        char *colon = strchr(jamKey, ':');
+        if (colon) {
+            cfg->jamKeepDownloads = atoi(colon + 1);
+        }
+    }
+
     free(buf);
 }
 
@@ -120,8 +154,14 @@ void Config_Save(const AppConfig *cfg, const wchar_t *configPath) {
     fprintf(f, "  \"last_folder\": \"%s\",\n", escapedFolder);
     fprintf(f, "  \"volume\": %d,\n", cfg->volume);
     fprintf(f, "  \"shuffle\": %d,\n", cfg->shuffle);
-    fprintf(f, "  \"repeat\": %d\n", cfg->repeat);
+    fprintf(f, "  \"repeat\": %d,\n", cfg->repeat);
+    fprintf(f, "  \"jam_keep_downloads\": %d\n", cfg->jamKeepDownloads);
     fprintf(f, "}\n");
 
     fclose(f);
+
+    wchar_t appDataConfig[MAX_PATH] = {0};
+    if (GetAppDataConfigPath(appDataConfig, MAX_PATH)) {
+        CopyFileW(configPath, appDataConfig, FALSE);
+    }
 }

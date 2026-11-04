@@ -47,6 +47,7 @@ void     Jam_GetMissingTrack(wchar_t *buf, int maxLen);
 
 BOOL     Jam_HasPendingInvite(void);
 void     Jam_GetPendingInviteInfo(wchar_t *nameBuf, wchar_t *tagBuf);
+BOOL     Jam_IsHost(void);
 
 // Sinirsiz katilimcili Jam: Aktif odadayken de yeni arkadaslari ayni odaya davet eder!
 void     Jam_InviteFriend(const wchar_t *friendTag, const wchar_t *friendName);

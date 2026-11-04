@@ -20,6 +20,7 @@ typedef struct {
 
     wchar_t   syncStatus[128];
     BOOL      isDownloading;
+    BOOL      isHost;
     wchar_t   missingTrack[256];
 
     BOOL      hasPendingInvite;
@@ -136,6 +137,7 @@ static void ResetRoomInternal(BOOL unsubRoom) {
     g_jam.lastStateSenderTag[0] = L'\0';
     g_jam.syncStatus[0] = L'\0';
     g_jam.isDownloading = FALSE;
+    g_jam.isHost = FALSE;
     g_jam.missingTrack[0] = L'\0';
     g_jam.pendingRemoteSync.valid = FALSE;
     g_jam.askTargetCount = 0;
@@ -152,6 +154,10 @@ JamState Jam_GetState(void) {
 
 BOOL Jam_IsActive(void) {
     return (Jam_GetState() == JAM_STATE_ACTIVE);
+}
+
+BOOL Jam_IsHost(void) {
+    return (Jam_IsActive() && g_jam.isHost);
 }
 
 void Jam_CheckTimeouts(void) {
@@ -309,10 +315,16 @@ void Jam_InviteFriend(const wchar_t *friendTag, const wchar_t *friendName) {
         ResetRoomInternal(FALSE);
         snprintf(g_jam.jamId, sizeof(g_jam.jamId), "jam_%s_%lu", myKey, (unsigned long)GetTickCount());
         g_jam.state = JAM_STATE_INVITING;
+        g_jam.isHost = TRUE;
 
         char roomTopic[160];
         FormatRoomTopic(g_jam.jamId, roomTopic, sizeof(roomTopic));
         Network_Subscribe(roomTopic);
+    } else {
+        // Mevcut odaya ek davet yapiliyorsa kurucu rolunu koru
+        if (g_jam.memberCount == 0 || strstr(g_jam.jamId, myKey) != NULL) {
+            g_jam.isHost = TRUE;
+        }
     }
 
     g_jam.inviteSentTick = GetTickCount();
@@ -353,6 +365,7 @@ void Jam_AcceptInvite(void) {
     }
 
     g_jam.state = JAM_STATE_ACTIVE;
+    g_jam.isHost = FALSE;
     strncpy(g_jam.jamId, targetJamId, sizeof(g_jam.jamId) - 1);
     UpsertMember(inviterTag, inviterName);
     wcsncpy(g_jam.lastStateSenderTag, inviterTag, 31);

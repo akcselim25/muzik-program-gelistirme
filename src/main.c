@@ -243,6 +243,29 @@ static BOOL        g_isSyncingFromRemote = FALSE;
 static volatile LONG g_jamAutoDlBusy   = 0;
 static volatile LONG g_jamAutoDlCancel = 0;
 static volatile int  g_jamAutoDlPct    = 0;
+static wchar_t       g_jamTempDownloaded[32][MAX_PATH] = {{0}};
+static int           g_jamTempDownloadedCount = 0;
+
+static void ApplyFilter(const wchar_t *query);
+
+static void CleanupJamSessionTempTracks(void) {
+    if (g_cfg.jamKeepDownloads) return;
+    for (int ti = 0; ti < g_jamTempDownloadedCount; ti++) {
+        if (g_jamTempDownloaded[ti][0]) {
+            DeleteFileW(g_jamTempDownloaded[ti]);
+            for (int pi = Playlist_Count() - 1; pi >= 0; pi--) {
+                const PlaylistItem *item = Playlist_Get(pi);
+                if (item && _wcsicmp(item->filePath, g_jamTempDownloaded[ti]) == 0) {
+                    Playlist_Remove(pi);
+                    break;
+                }
+            }
+            g_jamTempDownloaded[ti][0] = L'\0';
+        }
+    }
+    g_jamTempDownloadedCount = 0;
+    ApplyFilter(g_searchQuery);
+}
 static wchar_t       g_jamWantTitle[256] = {0};
 static wchar_t       g_jamWantYtId[16]   = {0};
 static int           g_jamWantBaseMs     = 0;
@@ -2641,6 +2664,11 @@ static void RenderUI(HDC hdc, const RECT *clientRc) {
                     DrawUiText(hdc, bTxt, &rcBadge, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                 }
             }
+
+            RECT rcCredit = { offX + S(10), h - S(26), offX + sbW - S(10), h - S(8) };
+            SelectObject(hdc, g_hFontMicro);
+            SetTextColor(hdc, COLOR_TEXT_DIM);
+            DrawUiText(hdc, L"Yapımcı: Muhammed Selim Akçelik", &rcCredit, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         }
         else if (g_sidebarView == SIDEBAR_VIEW_FRIENDS) {
             rcFriendsBack = (RECT){ offX + S(12), headerH + S(10), offX + S(42), headerH + S(40) };
@@ -3536,6 +3564,15 @@ static LRESULT CALLBACK MainWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
         }
 
         case WM_APP_TRACK_ENDED: {
+            if (Jam_IsActive() && !Jam_IsHost()) {
+                // Jam odasinda konuk cihaz sarki bittiginde ASLA kendi calma listesinden sarki secmez!
+                // Host'un (oda sahibinin) gecis yapmasini ve JAM_STATE gondermesini bekler.
+                Player_Pause();
+                Player_SetPositionMs(0);
+                SyncLocalTrackToFriends();
+                InvalidateRect(hWnd, NULL, FALSE);
+                return 0;
+            }
             int nextIdx = Playlist_FindNext(g_currentTrack, g_cfg.shuffle, g_cfg.repeat);
             if (nextIdx >= 0) {
                 PlayTrack(nextIdx);
@@ -3639,10 +3676,48 @@ static LRESULT CALLBACK MainWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
                     }
 
                     if (ok && g_cfg.lastFolder[0]) {
-                        Playlist_ScanFolder(g_cfg.lastFolder);
-                        ApplyFilter(g_searchQuery);
+                        // Jam'de inen yeni parçayı tespit et ve mevcut listenin EN SONUNA (EN ALTINA) ekle!
+                        WIN32_FIND_DATAW jfd;
+                        wchar_t jSearch[MAX_PATH];
+                        _snwprintf(jSearch, MAX_PATH - 1, L"%s\\*.*", g_cfg.lastFolder);
+                        HANDLE jhFind = FindFirstFileW(jSearch, &jfd);
+                        wchar_t newestPath[MAX_PATH] = {0};
+                        FILETIME newestTime = {0};
+                        if (jhFind != INVALID_HANDLE_VALUE) {
+                            do {
+                                if (!(jfd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+                                    if (CompareFileTime(&jfd.ftLastWriteTime, &newestTime) > 0) {
+                                        newestTime = jfd.ftLastWriteTime;
+                                        _snwprintf(newestPath, MAX_PATH - 1, L"%s\\%s", g_cfg.lastFolder, jfd.cFileName);
+                                    }
+                                }
+                            } while (FindNextFileW(jhFind, &jfd));
+                            FindClose(jhFind);
+                        }
 
-                        int found = Playlist_FindBestMatch(task->title, task->ytId);
+                        int found = -1;
+                        if (newestPath[0]) {
+                            BOOL alreadyInPl = FALSE;
+                            for (int ci = 0; ci < Playlist_Count(); ci++) {
+                                const PlaylistItem *it = Playlist_Get(ci);
+                                if (it && _wcsicmp(it->filePath, newestPath) == 0) {
+                                    alreadyInPl = TRUE;
+                                    found = ci;
+                                    break;
+                                }
+                            }
+                            if (!alreadyInPl) {
+                                found = Playlist_Add(newestPath);
+                                if (!g_cfg.jamKeepDownloads && g_jamTempDownloadedCount < 32) {
+                                    wcsncpy(g_jamTempDownloaded[g_jamTempDownloadedCount++], newestPath, MAX_PATH - 1);
+                                }
+                            }
+                        }
+                        if (found < 0) {
+                            Playlist_ScanFolder(g_cfg.lastFolder);
+                            found = Playlist_FindBestMatch(task->title, task->ytId);
+                        }
+                        ApplyFilter(g_searchQuery);
                         if (found >= 0) {
                             int targetMs = GetWantedJamLivePosMs();
                             BOOL startPaused = !g_jamWantPlaying;
@@ -3889,14 +3964,10 @@ static LRESULT CALLBACK MainWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
                         Updater_StartUpdateAsync(hWnd, info->downloadUrl);
                     }
                 } else if (info->isManual) {
-                    if (info->checkSuccess) {
-                        wchar_t msgBuf[256];
-                        _snwprintf(msgBuf, 255, L"Zaten en güncel sürümü kullanıyorsunuz.\n(Mevcut Sürüm: v%s)", APP_VERSION_STR);
-                        msgBuf[255] = L'\0';
-                        MessageBoxW(hWnd, msgBuf, L"Güncelleme Kontrolü", MB_OK | MB_ICONINFORMATION);
-                    } else {
-                        MessageBoxW(hWnd, L"Güncelleme sunucusuna erişilemedi.\nLütfen internet bağlantınızı kontrol edin.", L"Güncelleme Kontrolü", MB_OK | MB_ICONWARNING);
-                    }
+                    wchar_t msgBuf[256];
+                    _snwprintf(msgBuf, 255, L"Zaten en güncel sürümü kullanıyorsunuz.\n(Mevcut Sürüm: v%s)", APP_VERSION_STR);
+                    msgBuf[255] = L'\0';
+                    MessageBoxW(hWnd, msgBuf, L"Güncelleme Kontrolü", MB_OK | MB_ICONINFORMATION);
                 }
                 free(info);
             }
@@ -4303,6 +4374,7 @@ static LRESULT CALLBACK MainWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
                                         StartAnimLoop(hWnd);
                                     } else if (Jam_GetState() == JAM_STATE_INVITING && Jam_GetMemberCount() == 0) {
                                         Jam_Leave();
+            CleanupJamSessionTempTracks();
                                         StartAnimLoop(hWnd);
                                     }
                                 }
@@ -4335,6 +4407,15 @@ static LRESULT CALLBACK MainWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
                             if (PtInRect(&rcReqAcceptBtns[pi], pt)) {
                                 const FriendRequest *rq = Friends_GetPending(pi);
                                 if (rq) {
+                                    int choice = MessageBoxW(hWnd,
+                                        L"Bu arkadaşınızla ortak Jam odasındayken indirilen müzikler cihazınızda kalsın mı?\n\n"
+                                        L"[EVET]: Müzikler cihazda kalsın (listenin en altına eklenir)\n"
+                                        L"[HAYIR]: Yalnızca Jam sırasında dinlensin (ayrılınca temizlensin)",
+                                        L"Aurns - Jam Müzik Tercihi",
+                                        MB_YESNO | MB_ICONQUESTION);
+                                    g_cfg.jamKeepDownloads = (choice == IDYES) ? 1 : 0;
+                                    Config_Save(&g_cfg, L"config.json");
+
                                     Friends_AcceptRequest(rq->tag);
                                     g_friendsTab = FRIENDS_TAB_LIST;
                                 }
@@ -4376,6 +4457,7 @@ static LRESULT CALLBACK MainWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
                 g_jamWantYtId[0]  = L'\0';
                 InterlockedExchange(&g_jamAutoDlCancel, 1);
                 Jam_Leave();
+            CleanupJamSessionTempTracks();
                 StartAnimLoop(hWnd);
                 g_pressedZone = ZONE_NONE;
                 ReleaseCapture();
@@ -4858,6 +4940,7 @@ static LRESULT CALLBACK MainWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
             InterlockedExchange(&g_jamAutoDlCancel, 1);
 
             Jam_Leave();
+            CleanupJamSessionTempTracks();
             Friends_NotifyOffline();
             Network_Close();
 

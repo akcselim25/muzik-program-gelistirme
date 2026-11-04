@@ -298,7 +298,7 @@ class FriendsManager(private val context: Context) {
             .putString("my_fixed_id", fixedId)
             .putString("my_name", name)
             .putString("my_tag", fullTag)
-            .apply()
+            .commit()
 
         val content = "$fixedId\n$name\n$fullTag\n"
         try {
@@ -332,9 +332,9 @@ class FriendsManager(private val context: Context) {
         // 2. Kalıcı kullanıcı adını yükle (kullanıcı değiştirene kadar kalıcıdır)
         val defaultModelName = cleanDisplayName(Build.MODEL).take(12).ifBlank { "Kullanici" }
         val resolvedName = cleanDisplayName(prefsName)
+            .ifBlank { cleanDisplayName(prefsTag.substringBefore("#", "")) }
             .ifBlank { cleanDisplayName(internalBackup?.second ?: "") }
             .ifBlank { cleanDisplayName(externalBackup?.second ?: "") }
-            .ifBlank { cleanDisplayName(prefsTag.substringBefore("#", "")) }
             .ifBlank { defaultModelName }
 
         val fullTag = "$resolvedName#$myFixedId"
@@ -413,8 +413,15 @@ class FriendsManager(private val context: Context) {
             }
             subscribeMyCoreChannels()
             publishMyDirectoryRecord()
+            val namePayload = "NAME_CHG|$newTag|$clean"
+            val pongPayload = "PONG|$newTag|$clean|${if (localIsPlaying) 1 else 0}|${sanitizeField(localTrackTitle)}"
             for (f in _friends.value) {
-                sendPong(f.tag)
+                val fId = extractTagId(f.tag)
+                if (fId.isNotBlank()) {
+                    publishAll("seloplayer/id/$fId", namePayload, retain = false)
+                    publishAll("seloplayer/mbox/$fId", namePayload, retain = true)
+                }
+                publishToPeerSync(f.tag, pongPayload)
             }
             requestAllStatuses()
         }
@@ -500,6 +507,12 @@ class FriendsManager(private val context: Context) {
         val myKey = tagToTopicKey(_myTag.value)
         if (myKey.isNotBlank()) {
             subscribedTopics.add("seloplayer/u/$myKey")
+        }
+        for (f in _friends.value) {
+            val fId = extractTagId(f.tag)
+            if (fId.isNotBlank()) {
+                subscribedTopics.add("seloplayer/reg/$fId")
+            }
         }
 
         val topicsSnap = synchronized(subscribedTopics) { subscribedTopics.toList() }
@@ -838,8 +851,10 @@ class FriendsManager(private val context: Context) {
             if (payload.startsWith("REG|")) {
                 val parts = payload.split("|")
                 val regTag = parts.getOrNull(1)?.trim().orEmpty()
+                val regName = parts.getOrNull(2)?.trim().orEmpty().ifBlank { regTag.substringBefore("#") }
                 if (regTag.isNotBlank()) {
                     completeMatchingProbes(regTag)
+                    updateFriendIdentity(regTag, regName)
                 }
             }
             return
@@ -865,6 +880,16 @@ class FriendsManager(private val context: Context) {
 
         if (isInbox) {
             when (action) {
+                "NAME_CHG" -> {
+                    if (parts.size >= 3) {
+                        val fromTag = parts[1].trim()
+                        val fromName = parts[2].trim()
+                        if (fromTag.isNotBlank()) {
+                            updateFriendIdentity(fromTag, fromName)
+                        }
+                    }
+                    return
+                }
                 "REQ" -> {
                     if (parts.size >= 3) {
                         val fromTag = parts[1].trim()
@@ -1163,6 +1188,20 @@ class FriendsManager(private val context: Context) {
             cur[idx] = updated
             _friends.value = cur
             if (old.tag != updated.tag || old.name != updated.name) {
+                saveFriendsToPrefs()
+            }
+        }
+    }
+
+    fun updateFriendIdentity(newTag: String, newName: String) {
+        val cur = _friends.value.toMutableList()
+        val idx = cur.indexOfFirst { sameUserTag(it.tag, newTag) }
+        if (idx != -1) {
+            val old = cur[idx]
+            val resolvedName = newName.ifBlank { newTag.substringBefore("#", old.name) }
+            if (old.name != resolvedName || old.tag != newTag) {
+                cur[idx] = old.copy(name = resolvedName, tag = newTag)
+                _friends.value = cur
                 saveFriendsToPrefs()
             }
         }

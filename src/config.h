@@ -8,6 +8,7 @@ typedef struct {
     int volume;
     int shuffle;
     int repeat;
+    int jamKeepDownloads;
 } AppConfig;
 
 void Config_Load(AppConfig *cfg, const wchar_t *configPath);
