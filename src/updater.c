@@ -6,8 +6,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define GITHUB_VERSION_URL L"https://aurns.pages.dev/version.txt"
-#define DEFAULT_EXE_URL    L"https://aurns.pages.dev/Aurns.exe"
+#define GITHUB_VERSION_URL L"https://aurns.akcselim525.workers.dev/version.txt"
+#define DEFAULT_EXE_URL    L"https://aurns.akcselim525.workers.dev/Aurns.exe"
 
 typedef struct {
     HWND hWnd;

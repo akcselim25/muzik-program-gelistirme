@@ -1,5 +1,5 @@
 1.4.2
-https://aurns.pages.dev/Aurns.apk
+https://aurns.akcselim525.workers.dev/Aurns.apk
 - Kalıcı Kullanıcı Adı & Anlık İsim Senkronizasyonu: İsminizi değiştirdiğinizde arkadaşlarınızın listesinde adınız otomatik olarak anında güncellenir.
 - Sınırsız Kişilik Canlı Jam Odası & Çökme Koruması: Çoklu katılımcılı Jam odası tam senkron ve kararlı hale getirildi.
 - Menüde Yapımcı Muhammed Selim Akçelik İmzası eklendi.

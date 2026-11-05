@@ -100,8 +100,8 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 private const val APP_VERSION = "1.4.2"
-private const val VERSION_CHECK_URL = "https://aurns.pages.dev/version.txt"
-private const val APK_RELEASE_LATEST_URL = "https://aurns.pages.dev/Aurns.apk"
+private const val VERSION_CHECK_URL = "https://aurns.akcselim525.workers.dev/version.txt"
+private const val APK_RELEASE_LATEST_URL = "https://aurns.akcselim525.workers.dev/Aurns.apk"
 
 class MainActivity : ComponentActivity() {
 
@@ -751,7 +751,7 @@ class MainActivity : ComponentActivity() {
 
     private fun startInAppSelfUpdate(versionStr: String) {
         val cleanVer = versionStr.trim().removePrefix("v").removePrefix("V")
-        val taggedReleaseUrl = "https://aurns.pages.dev/Aurns.apk"
+        val taggedReleaseUrl = "https://aurns.akcselim525.workers.dev/Aurns.apk"
         downloadManager.startApkUpdateDownload(
             primaryUrl = taggedReleaseUrl,
             fallbackUrl = APK_RELEASE_LATEST_URL,
