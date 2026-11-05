@@ -3,40 +3,391 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Aurns - Ultra Hafif Müzik Oynatıcı</title>
+    <title>ΛURNS - Ultra Hafif Canlı Senkron Müzik Oynatıcı</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <style>
-        * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; }
-        body { background: #0B0B0E; color: #FFFFFF; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100vh; padding: 24px; text-align: center; }
-        .card { background: #16161C; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 24px; padding: 40px 32px; max-width: 480px; width: 100%; box-shadow: 0 20px 60px rgba(0,0,0,0.6); }
-        .badge { display: inline-block; padding: 6px 14px; border-radius: 20px; font-size: 12px; font-weight: 700; background: linear-gradient(135deg, #FF6B35, #FF2E93); color: white; margin-bottom: 20px; text-transform: uppercase; letter-spacing: 1px; }
-        h1 { font-size: 36px; font-weight: 800; margin-bottom: 8px; letter-spacing: -0.5px; }
-        p.sub { color: #8E8E93; font-size: 15px; margin-bottom: 30px; line-height: 1.5; }
-        .btn-group { display: flex; flex-direction: column; gap: 14px; }
-        .btn { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 16px 20px; border-radius: 14px; text-decoration: none; font-size: 16px; font-weight: 600; transition: transform 0.15s, opacity 0.15s; }
-        .btn:active { transform: scale(0.98); }
-        .btn-primary { background: linear-gradient(135deg, #FF6B35, #FF2E93); color: #fff; box-shadow: 0 8px 24px rgba(255, 107, 53, 0.35); }
-        .btn-secondary { background: #22222A; color: #fff; border: 1px solid rgba(255, 255, 255, 0.1); }
-        .features { margin-top: 32px; text-align: left; background: #0E0E12; border-radius: 16px; padding: 18px 20px; border: 1px solid rgba(255, 255, 255, 0.04); font-size: 13px; color: #A0A0A5; line-height: 1.6; }
-        .features b { color: #fff; }
-        .producer { margin-top: 24px; font-size: 12px; color: #888; font-weight: 500; }
+        :root {
+            --bg-deep: #07070A;
+            --bg-card: rgba(18, 17, 24, 0.85);
+            --card-border: rgba(255, 255, 255, 0.08);
+            --accent-orange: #FF6B35;
+            --accent-pink: #FF2E93;
+            --accent-green: #3CE678;
+            --gradient-accent: linear-gradient(135deg, #FF6B35 0%, #FF2E93 100%);
+            --text-main: #FFFFFF;
+            --text-dim: #9E9EA8;
+            --text-muted: #5F5E6B;
+        }
+
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        body {
+            background-color: var(--bg-deep);
+            color: var(--text-main);
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            padding: 32px 16px;
+            overflow-x: hidden;
+            position: relative;
+        }
+
+        /* Ambient Glow Effect */
+        .ambient-glow {
+            position: fixed;
+            width: 480px;
+            height: 480px;
+            border-radius: 50%;
+            background: radial-gradient(circle, rgba(255, 107, 53, 0.15) 0%, rgba(255, 46, 147, 0.08) 50%, transparent 70%);
+            top: 15%;
+            left: 50%;
+            transform: translateX(-50%);
+            filter: blur(80px);
+            z-index: 0;
+            pointer-events: none;
+        }
+
+        .container {
+            max-width: 520px;
+            width: 100%;
+            position: relative;
+            z-index: 1;
+        }
+
+        .glass-card {
+            background: var(--bg-card);
+            backdrop-filter: blur(28px);
+            -webkit-backdrop-filter: blur(28px);
+            border: 1px solid var(--card-border);
+            border-radius: 28px;
+            padding: 40px 28px;
+            box-shadow: 0 30px 80px rgba(0, 0, 0, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+            text-align: center;
+        }
+
+        /* Logo Area */
+        .logo-wrap {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 76px;
+            height: 76px;
+            border-radius: 22px;
+            background: linear-gradient(145deg, #1A1822 0%, #0E0D14 100%);
+            border: 1px solid rgba(255, 107, 53, 0.25);
+            box-shadow: 0 12px 30px rgba(255, 46, 147, 0.2);
+            margin-bottom: 20px;
+            position: relative;
+        }
+
+        .logo-symbol {
+            font-size: 38px;
+            font-weight: 800;
+            background: var(--gradient-accent);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            line-height: 1;
+        }
+
+        .status-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 6px 14px;
+            border-radius: 20px;
+            background: rgba(255, 107, 53, 0.1);
+            border: 1px solid rgba(255, 107, 53, 0.25);
+            color: #FFA575;
+            font-size: 12px;
+            font-weight: 700;
+            letter-spacing: 0.5px;
+            text-transform: uppercase;
+            margin-bottom: 14px;
+        }
+
+        .status-badge .dot {
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            background: var(--accent-green);
+            box-shadow: 0 0 8px var(--accent-green);
+            animation: pulse 2s infinite;
+        }
+
+        @keyframes pulse {
+            0%, 100% { opacity: 1; transform: scale(1); }
+            50% { opacity: 0.4; transform: scale(0.85); }
+        }
+
+        h1 {
+            font-size: 38px;
+            font-weight: 800;
+            letter-spacing: -1px;
+            margin-bottom: 8px;
+            background: linear-gradient(180deg, #FFFFFF 0%, #D8D8E0 100%);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+
+        .tagline {
+            color: var(--text-dim);
+            font-size: 15px;
+            line-height: 1.5;
+            margin-bottom: 28px;
+        }
+
+        /* Buttons */
+        .btn-stack {
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+            margin-bottom: 28px;
+        }
+
+        .btn {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 16px 20px;
+            border-radius: 16px;
+            text-decoration: none;
+            transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+            position: relative;
+            cursor: pointer;
+        }
+
+        .btn:hover {
+            transform: translateY(-2px);
+        }
+
+        .btn:active {
+            transform: translateY(0) scale(0.985);
+        }
+
+        .btn-primary {
+            background: var(--gradient-accent);
+            color: #FFFFFF;
+            box-shadow: 0 10px 28px rgba(255, 107, 53, 0.38);
+            border: none;
+        }
+
+        .btn-primary:hover {
+            box-shadow: 0 14px 34px rgba(255, 107, 53, 0.5);
+        }
+
+        .btn-secondary {
+            background: #191822;
+            color: #FFFFFF;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+        }
+
+        .btn-secondary:hover {
+            background: #201E2B;
+            border-color: rgba(255, 255, 255, 0.2);
+        }
+
+        .btn-left {
+            display: flex;
+            align-items: center;
+            gap: 14px;
+            text-align: left;
+        }
+
+        .btn-icon {
+            font-size: 22px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            width: 40px;
+            height: 40px;
+            border-radius: 12px;
+            background: rgba(255, 255, 255, 0.15);
+        }
+
+        .btn-title {
+            font-size: 15px;
+            font-weight: 700;
+            display: block;
+        }
+
+        .btn-sub {
+            font-size: 11px;
+            opacity: 0.8;
+            font-weight: 500;
+        }
+
+        .btn-arrow {
+            font-size: 18px;
+            font-weight: 700;
+            opacity: 0.8;
+        }
+
+        /* Feature List */
+        .features-card {
+            background: rgba(10, 10, 14, 0.6);
+            border: 1px solid rgba(255, 255, 255, 0.05);
+            border-radius: 18px;
+            padding: 20px;
+            text-align: left;
+            margin-bottom: 24px;
+        }
+
+        .features-header {
+            font-size: 12px;
+            font-weight: 800;
+            text-transform: uppercase;
+            letter-spacing: 0.8px;
+            color: var(--accent-orange);
+            margin-bottom: 14px;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .feature-item {
+            display: flex;
+            align-items: flex-start;
+            gap: 10px;
+            font-size: 13px;
+            color: #C0C0C8;
+            line-height: 1.5;
+            margin-bottom: 12px;
+        }
+
+        .feature-item:last-child {
+            margin-bottom: 0;
+        }
+
+        .feature-bullet {
+            color: var(--accent-pink);
+            font-size: 14px;
+            line-height: 1.4;
+        }
+
+        .feature-item strong {
+            color: #FFFFFF;
+        }
+
+        /* Producer Credit Footer */
+        .producer-box {
+            padding-top: 18px;
+            border-top: 1px solid rgba(255, 255, 255, 0.06);
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
+
+        .producer-name {
+            font-size: 13px;
+            font-weight: 700;
+            color: #FFFFFF;
+            letter-spacing: 0.2px;
+        }
+
+        .producer-role {
+            font-size: 11px;
+            color: var(--text-muted);
+            text-transform: uppercase;
+            letter-spacing: 0.8px;
+        }
     </style>
 </head>
 <body>
-    <div class="card">
-        <div class="badge">Yeni Sürüm v1.4.2</div>
-        <h1>Aurns</h1>
-        <p class="sub">Ultra hafif, reklam ve kota kısıtlamasız, canlı arkadaş senkronizasyonlu müzik çalar.</p>
-        <div class="btn-group">
-            <a href="Aurns.apk" class="btn btn-primary" download>📱 Android APK İndir (v1.4.2)</a>
-            <a href="Aurns.exe" class="btn btn-secondary" download>💻 Windows EXE İndir (v1.4.2)</a>
+    <div class="ambient-glow"></div>
+
+    <div class="container">
+        <div class="glass-card">
+            
+            <div class="logo-wrap">
+                <span class="logo-symbol">Λ</span>
+            </div>
+
+            <div>
+                <div class="status-badge">
+                    <span class="dot"></span>
+                    <span>v1.4.2 Canlı Sürüm</span>
+                </div>
+            </div>
+
+            <h1>ΛURNS</h1>
+            <p class="tagline">
+                Bilgisayar ve Mobil arasında %100 eşit, sınırsız kişilik canlı Jam odalı, reklamsız ve ultra hafif müzik çalar.
+            </p>
+
+            <div class="btn-stack">
+                <a href="/Aurns.apk" class="btn btn-primary" download>
+                    <div class="btn-left">
+                        <div class="btn-icon">📱</div>
+                        <div>
+                            <span class="btn-title">Android APK İndir</span>
+                            <span class="btn-sub">v1.4.2 • 13.1 MB • Android 8.0+</span>
+                        </div>
+                    </div>
+                    <div class="btn-arrow">↓</div>
+                </a>
+
+                <a href="/Aurns.exe" class="btn btn-secondary" download>
+                    <div class="btn-left">
+                        <div class="btn-icon">💻</div>
+                        <div>
+                            <span class="btn-title">Windows EXE İndir</span>
+                            <span class="btn-sub">v1.4.2 • 350 KB • Windows 10/11 Tek Tık</span>
+                        </div>
+                    </div>
+                    <div class="btn-arrow">↓</div>
+                </a>
+            </div>
+
+            <div class="features-card">
+                <div class="features-header">
+                    <span>⚡ PC & Mobil %100 Birebir Özellikler</span>
+                </div>
+
+                <div class="feature-item">
+                    <span class="feature-bullet">◆</span>
+                    <div>
+                        <strong>Sınırsız Canlı Jam Odası:</strong> Arkadaşlarını davet et, PC ve Mobil fark etmeksizin milisaniyelik tam senkron müzik dinle.
+                    </div>
+                </div>
+
+                <div class="feature-item">
+                    <span class="feature-bullet">◆</span>
+                    <div>
+                        <strong>Kalıcı İsim & Canlı Rehber:</strong> İsmini değiştirdiğinde arkadaşının ekranında adın canlı olarak anında güncellenir.
+                    </div>
+                </div>
+
+                <div class="feature-item">
+                    <span class="feature-bullet">◆</span>
+                    <div>
+                        <strong>6 Kanallı Turbo İndirici:</strong> YouTube hız limitlerini aşan ultra hızlı M4A ses çözücü motoru.
+                    </div>
+                </div>
+
+                <div class="feature-item">
+                    <span class="feature-bullet">◆</span>
+                    <div>
+                        <strong>Bulut & Otomatik Güncelleme:</strong> Yeni bir sürüm çıktığında uygulama içinden tek tıkla otomatik yenilenir.
+                    </div>
+                </div>
+            </div>
+
+            <div class="producer-box">
+                <span class="producer-role">Yapımcı & Geliştirici</span>
+                <span class="producer-name">Muhammed Selim Akçelik</span>
+            </div>
+
         </div>
-        <div class="features">
-            <b>Yenilikler (v1.4.2):</b><br>
-            • Kalıcı isim hafızası & Anlık isim senkronizasyonu<br>
-            • Çok katılımcılı kesintisiz Jam canlı dinleme odası<br>
-            • Çift brokerlı kararlı MQTT bağlantısı
-        </div>
-        <div class="producer">Yapımcı: Muhammed Selim Akçelik</div>
     </div>
 </body>
 </html>
