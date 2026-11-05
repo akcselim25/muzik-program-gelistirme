@@ -67,7 +67,6 @@
 #define IDC_MY_NAME_EDIT        1025
 
 #define IDM_CTX_PLAY            2001
-#define IDM_CTX_COPY_TITLE      2002
 #define IDM_CTX_OPEN_FOLDER     2003
 #define IDM_CTX_REMOVE          2004
 #define IDM_CTX_DELETE_DISK     2005
@@ -3337,13 +3336,6 @@ static LRESULT CALLBACK MainWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
             }
             if (wmId == IDM_CTX_PLAY && g_selectedTrack >= 0) {
                 PlayTrack(g_selectedTrack);
-                return 0;
-            }
-            if (wmId == IDM_CTX_COPY_TITLE && g_selectedTrack >= 0) {
-                const PlaylistItem *it = Playlist_Get(g_selectedTrack);
-                if (it && it->title[0]) {
-                    CopyToClipboard(hWnd, it->title);
-                }
                 return 0;
             }
             if (wmId == IDM_CTX_OPEN_FOLDER && g_selectedTrack >= 0) {
