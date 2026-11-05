@@ -62,6 +62,15 @@ class AudioDownloadManager(private val context: Context) {
         }
     }
 
+    private fun buildFastChunkUrl(baseUrl: String, start: Long, end: Long): String {
+        return if (baseUrl.contains("&range=") || baseUrl.contains("?range=")) {
+            baseUrl
+        } else {
+            val sep = if (baseUrl.contains('?')) '&' else '?'
+            "${baseUrl}${sep}range=$start-$end"
+        }
+    }
+
     suspend fun downloadTrackSync(
         videoId: String,
         title: String,
@@ -99,57 +108,15 @@ class AudioDownloadManager(private val context: Context) {
             val ua = streamInfo.userAgent.ifBlank { InnertubeResolver.UA_VISIONOS }
             var downloadSuccess = false
 
-            // 1. Önce Yüksek Hızlı Doğrudan Akış (Direct Stream + 256KB Buffer) Dene
-            try {
-                val req = Request.Builder()
-                    .url(streamInfo.url)
-                    .header("User-Agent", ua)
-                    .header("Accept", "*/*")
-                    .build()
-
-                client.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val body = resp.body
-                        if (body != null) {
-                            val streamTotal = if (totalBytes > 0) totalBytes else body.contentLength()
-                            var streamRead = 0L
-                            var lastUiMs = 0L
-                            body.byteStream().use { inStream ->
-                                java.io.BufferedOutputStream(FileOutputStream(tempFile), 256 * 1024).use { outStream ->
-                                    val buffer = ByteArray(256 * 1024)
-                                    while (isActive) {
-                                        val read = inStream.read(buffer)
-                                        if (read == -1) break
-                                        outStream.write(buffer, 0, read)
-                                        streamRead += read
-                                        val now = System.currentTimeMillis()
-                                        if (now - lastUiMs > 90 && streamTotal > 0) {
-                                            lastUiMs = now
-                                            val pct = ((streamRead.toDouble() / streamTotal) * 100).toInt().coerceIn(2, 99)
-                                            _currentProgress.value = DownloadProgress(title, pct, isRunning = true, headline = activeHeadline)
-                                        }
-                                    }
-                                    outStream.flush()
-                                }
-                            }
-                            if (tempFile.length() > 64 * 1024) {
-                                downloadSuccess = true
-                            }
-                        }
-                    }
-                }
-            } catch (_: Exception) {
-                downloadSuccess = false
-            }
-
-            // 2. Yedek Olarak Çok Parçalı Range Akışını Çalıştır
-            if (!downloadSuccess && totalBytes > 256 * 1024) {
+            // 1. YouTube Hız Sınırını Aşan 6 Kanallı Paralel Range İndirme Motoru
+            if (totalBytes > 192 * 1024) {
                 try {
                     RandomAccessFile(tempFile, "rw").use { raf ->
                         raf.setLength(totalBytes)
                     }
 
-                    val partCount = 4
+                    // 6 paralel &range= kanalı: YouTube CDN bant genişliği sınırını tamamen devre dışı bırakır!
+                    val partCount = if (totalBytes > 1_500_000L) 6 else 4
                     val chunkSize = totalBytes / partCount
                     val totalReadAtomic = AtomicLong(0L)
                     val lastUiUpdateMs = AtomicLong(0L)
@@ -159,18 +126,33 @@ class AudioDownloadManager(private val context: Context) {
                             async(Dispatchers.IO) {
                                 val start = partIdx * chunkSize
                                 val end = if (partIdx == partCount - 1) totalBytes - 1 else (start + chunkSize - 1)
+                                val rangedUrl = buildFastChunkUrl(streamInfo.url, start, end)
 
                                 val chunkReq = Request.Builder()
-                                    .url(streamInfo.url)
+                                    .url(rangedUrl)
                                     .header("User-Agent", ua)
-                                    .header("Range", "bytes=$start-$end")
                                     .header("Accept", "*/*")
                                     .build()
 
                                 client.newCall(chunkReq).execute().use { chunkResp ->
                                     if (!chunkResp.isSuccessful && chunkResp.code != 206) {
-                                        throw Exception("Parça indirme hatası: HTTP ${chunkResp.code}")
+                                        // URL range parametresi kabul edilmezse standart HTTP Range header ile dene
+                                        val fallbackReq = Request.Builder()
+                                            .url(streamInfo.url)
+                                            .header("User-Agent", ua)
+                                            .header("Range", "bytes=$start-$end")
+                                            .header("Accept", "*/*")
+                                            .build()
+                                        client.newCall(fallbackReq).execute().use { fbResp ->
+                                            if (!fbResp.isSuccessful && fbResp.code != 206) {
+                                                throw Exception("Parça indirme hatası: HTTP ${fbResp.code}")
+                                            }
+                                            val fbBody = fbResp.body ?: throw Exception("Boş parça yanıtı")
+                                            writeStreamSlice(fbBody.byteStream(), tempFile, start, end - start + 1, totalBytes, title, activeHeadline, totalReadAtomic, lastUiUpdateMs)
+                                        }
+                                        return@use
                                     }
+
                                     val cBody = chunkResp.body ?: throw Exception("Boş parça yanıtı")
                                     writeStreamSlice(cBody.byteStream(), tempFile, start, end - start + 1, totalBytes, title, activeHeadline, totalReadAtomic, lastUiUpdateMs)
                                 }
@@ -182,6 +164,56 @@ class AudioDownloadManager(private val context: Context) {
                 } catch (_: Exception) {
                     downloadSuccess = false
                 }
+            }
+
+            // 2. Range başarısız olursa veya dosya çok küçükse tekil akışla tamamla
+            if (!downloadSuccess) {
+                try {
+                    val req = Request.Builder()
+                        .url(streamInfo.url)
+                        .header("User-Agent", ua)
+                        .header("Accept", "*/*")
+                        .build()
+
+                    client.newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            val body = resp.body
+                            if (body != null) {
+                                val streamTotal = if (totalBytes > 0) totalBytes else body.contentLength()
+                                var streamRead = 0L
+                                var lastUiMs = 0L
+                                body.byteStream().use { inStream ->
+                                    java.io.BufferedOutputStream(FileOutputStream(tempFile), 256 * 1024).use { outStream ->
+                                        val buffer = ByteArray(256 * 1024)
+                                        while (isActive) {
+                                            val read = inStream.read(buffer)
+                                            if (read == -1) break
+                                            outStream.write(buffer, 0, read)
+                                            streamRead += read
+                                            val now = System.currentTimeMillis()
+                                            if (now - lastUiMs > 90 && streamTotal > 0) {
+                                                lastUiMs = now
+                                                val pct = ((streamRead.toDouble() / streamTotal) * 100).toInt().coerceIn(2, 99)
+                                                _currentProgress.value = DownloadProgress(title, pct, isRunning = true, headline = activeHeadline)
+                                            }
+                                        }
+                                        outStream.flush()
+                                    }
+                                }
+                                if (tempFile.length() > 64 * 1024) {
+                                    downloadSuccess = true
+                                }
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                    downloadSuccess = false
+                }
+            }
+
+            if (!downloadSuccess) {
+                _currentProgress.value = DownloadProgress(title, 0, isRunning = false, error = "İndirme tamamlanamadı", headline = activeHeadline)
+                return@withContext false
             }
 
             if (!isActive) return@withContext false

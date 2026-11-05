@@ -71,6 +71,7 @@
 #define IDM_CTX_OPEN_FOLDER     2003
 #define IDM_CTX_REMOVE          2004
 #define IDM_CTX_DELETE_DISK     2005
+#define IDM_CTX_MULTI_SELECT    2006
 
 #define WM_APP_POST_INIT        (WM_APP + 440)
 #define WM_APP_JAM_AUTODL_DONE  (WM_APP + 450)
@@ -208,6 +209,8 @@ static int  g_seekDragSec = 0;
 static BOOL g_isDraggingVol = FALSE;
 
 static BOOL g_isDraggingScrollbar = FALSE;
+static BOOL g_multiSelectMode = FALSE;
+static BYTE g_multiSelected[4096] = {0};
 static int  g_scrollbarDragGrabOffsetY = 0;
 static BOOL g_scrollbarHover = FALSE;
 static RECT rcScrollbarTrack;
@@ -2222,6 +2225,7 @@ static void RenderUI(HDC hdc, const RECT *clientRc) {
             RECT rcRow = { padX, itemY, w - S(18), itemY + itemH - rowGap };
 
             BOOL isPlayingTrack = (actualIdx == g_currentTrack);
+            BOOL isMultiSel     = (g_multiSelectMode && actualIdx < (int)(sizeof(g_multiSelected)) && g_multiSelected[actualIdx]);
             BOOL isSelected     = (actualIdx == g_selectedTrack);
             BOOL isPressedRow   = (actualIdx == g_pressedTrack && !g_isDraggingList);
             BOOL isHovered      = (actualIdx == g_hoverTrack && g_sidebarAnim < 0.08f);
@@ -2229,7 +2233,9 @@ static void RenderUI(HDC hdc, const RECT *clientRc) {
             RECT rcRowDraw = rcRow;
             if (isPressedRow) InflateRect(&rcRowDraw, -2, -1);
 
-            if (isPlayingTrack) {
+            if (isMultiSel) {
+                DrawSmoothRoundRect(&rcRowDraw, S(11), RGB(38, 20, 42), 255, COLOR_ACCENT_PINK, 180);
+            } else if (isPlayingTrack) {
                 DrawSmoothRoundRect(&rcRowDraw, S(11), isPressedRow ? RGB(34, 20, 38) : COLOR_ROW_ACTIVE, 255, COLOR_ACCENT_PINK, 150);
             } else if (isPressedRow) {
                 DrawSmoothRoundRect(&rcRowDraw, S(11), COLOR_CTRL_PRESS, 255, COLOR_ACCENT_ORANGE, 150);
@@ -3320,6 +3326,15 @@ static LRESULT CALLBACK MainWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
                 }
                 return 0;
             }
+            if (wmId == IDM_CTX_MULTI_SELECT && g_selectedTrack >= 0) {
+                g_multiSelectMode = TRUE;
+                memset(g_multiSelected, 0, sizeof(g_multiSelected));
+                if (g_selectedTrack < (int)(sizeof(g_multiSelected))) {
+                    g_multiSelected[g_selectedTrack] = 1;
+                }
+                InvalidateRect(hWnd, NULL, FALSE);
+                return 0;
+            }
             if (wmId == IDM_CTX_PLAY && g_selectedTrack >= 0) {
                 PlayTrack(g_selectedTrack);
                 return 0;
@@ -4182,9 +4197,9 @@ static LRESULT CALLBACK MainWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
 
                     HMENU hMenu = CreatePopupMenu();
                     if (hMenu) {
-                        AppendMenuW(hMenu, MF_STRING, IDM_CTX_PLAY,        L"Şimdi Çal");
-                        AppendMenuW(hMenu, MF_STRING, IDM_CTX_COPY_TITLE,  L"Parça Adını Kopyala");
-                        AppendMenuW(hMenu, MF_STRING, IDM_CTX_OPEN_FOLDER, L"Dosya Konumunu Aç");
+                        AppendMenuW(hMenu, MF_STRING, IDM_CTX_PLAY,         L"Şimdi Çal");
+                        AppendMenuW(hMenu, MF_STRING, IDM_CTX_MULTI_SELECT, L"Birden Fazla Seç");
+                        AppendMenuW(hMenu, MF_STRING, IDM_CTX_OPEN_FOLDER,  L"Dosya Konumunu Aç");
                         AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
                         AppendMenuW(hMenu, MF_STRING, IDM_CTX_REMOVE,      L"Listeden Kaldır");
                         AppendMenuW(hMenu, MF_STRING, IDM_CTX_DELETE_DISK, L"Cihazdan Sil");
@@ -4581,9 +4596,9 @@ static LRESULT CALLBACK MainWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
 
                     HMENU hMenu = CreatePopupMenu();
                     if (hMenu) {
-                        AppendMenuW(hMenu, MF_STRING, IDM_CTX_PLAY,        L"Şimdi Çal");
-                        AppendMenuW(hMenu, MF_STRING, IDM_CTX_COPY_TITLE,  L"Parça Adını Kopyala");
-                        AppendMenuW(hMenu, MF_STRING, IDM_CTX_OPEN_FOLDER, L"Dosya Konumunu Aç");
+                        AppendMenuW(hMenu, MF_STRING, IDM_CTX_PLAY,         L"Şimdi Çal");
+                        AppendMenuW(hMenu, MF_STRING, IDM_CTX_MULTI_SELECT, L"Birden Fazla Seç");
+                        AppendMenuW(hMenu, MF_STRING, IDM_CTX_OPEN_FOLDER,  L"Dosya Konumunu Aç");
                         AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
                         AppendMenuW(hMenu, MF_STRING, IDM_CTX_REMOVE,      L"Listeden Kaldır");
                         AppendMenuW(hMenu, MF_STRING, IDM_CTX_DELETE_DISK, L"Cihazdan Sil");
@@ -4596,6 +4611,14 @@ static LRESULT CALLBACK MainWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
                     return 0;
                 }
 
+                if (g_multiSelectMode) {
+                    if (actualIdx >= 0 && actualIdx < (int)(sizeof(g_multiSelected))) {
+                        g_multiSelected[actualIdx] = !g_multiSelected[actualIdx];
+                        g_selectedTrack = actualIdx;
+                        InvalidateRect(hWnd, NULL, FALSE);
+                        return 0;
+                    }
+                }
                 g_pressedTrack = actualIdx;
                 g_selectedTrack = actualIdx;
                 g_dragFromIndex = actualIdx;
@@ -4783,7 +4806,36 @@ static LRESULT CALLBACK MainWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
                     }
                     return 0;
                 }
+                case VK_ESCAPE: {
+                    if (g_multiSelectMode) {
+                        g_multiSelectMode = FALSE;
+                        memset(g_multiSelected, 0, sizeof(g_multiSelected));
+                        InvalidateRect(hWnd, NULL, FALSE);
+                        return 0;
+                    }
+                    break;
+                }
                 case VK_DELETE: {
+                    if (g_multiSelectMode) {
+                        for (int i = Playlist_Count() - 1; i >= 0; --i) {
+                            if (i < (int)(sizeof(g_multiSelected)) && g_multiSelected[i]) {
+                                if (i == g_currentTrack) {
+                                    Player_Stop();
+                                    g_currentTrack = -1;
+                                } else if (g_currentTrack > i) {
+                                    g_currentTrack--;
+                                }
+                                Playlist_Remove(i);
+                            }
+                        }
+                        g_multiSelectMode = FALSE;
+                        memset(g_multiSelected, 0, sizeof(g_multiSelected));
+                        if (g_selectedTrack >= Playlist_Count()) g_selectedTrack = Playlist_Count() - 1;
+                        SyncLocalTrackToFriends();
+                        ApplyFilter(g_searchQuery);
+                        InvalidateRect(hWnd, NULL, FALSE);
+                        return 0;
+                    }
                     if (g_selectedTrack >= 0 && g_selectedTrack < Playlist_Count()) {
                         if (g_selectedTrack == g_currentTrack) {
                             Player_Stop();

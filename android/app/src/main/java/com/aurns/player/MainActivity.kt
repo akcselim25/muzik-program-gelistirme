@@ -1159,6 +1159,9 @@ fun MainScreen(
     var isFolderDialogOpen by remember { mutableStateOf(false) }
     var contextMenuTrack by remember { mutableStateOf<Track?>(null) }
     var confirmDeleteTrack by remember { mutableStateOf<Track?>(null) }
+    var isMultiSelectMode by remember { mutableStateOf(false) }
+    var selectedTrackIds by remember { mutableStateOf(setOf<Long>()) }
+    var confirmDeleteMultipleTracks by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
 
     var draggingTrackId by remember { mutableStateOf<Long?>(null) }
@@ -1210,8 +1213,12 @@ fun MainScreen(
         }
     }
 
-    BackHandler(enabled = isFriendsPanelOpen || isDrawerOpen) {
-        if (isFriendsPanelOpen) closeFriendsPanel()
+    BackHandler(enabled = isFriendsPanelOpen || isDrawerOpen || isMultiSelectMode) {
+        if (isMultiSelectMode) {
+            isMultiSelectMode = false
+            selectedTrackIds = emptySet()
+        }
+        else if (isFriendsPanelOpen) closeFriendsPanel()
         else if (isDrawerOpen) isDrawerOpen = false
     }
 
@@ -1553,6 +1560,107 @@ fun MainScreen(
                 }
             }
 
+            // ÇOKLU SEÇİM EYLEM ÇUBUĞU (Birden Fazla Seç Modu)
+            AnimatedVisibility(visible = isMultiSelectMode) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xFF1F1225),
+                    border = BorderStroke(1.dp, Brush.horizontalGradient(listOf(AccentOrange, AccentPink))),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${selectedTrackIds.size} / ${filteredTracks.size} Seçildi",
+                            color = TextWhite,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+
+                        // Tümünü Seç / Temizle
+                        Surface(
+                            onClick = {
+                                selectedTrackIds = if (selectedTrackIds.size == filteredTracks.size) {
+                                    emptySet()
+                                } else {
+                                    filteredTracks.map { it.id }.toSet()
+                                }
+                            },
+                            shape = RoundedCornerShape(8.dp),
+                            color = BgInput,
+                            border = BorderStroke(0.5.dp, BorderDark),
+                            modifier = Modifier.padding(end = 6.dp)
+                        ) {
+                            Text(
+                                text = if (selectedTrackIds.size == filteredTracks.size && filteredTracks.isNotEmpty()) "Temizle" else "Tümü",
+                                color = TextDim,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                            )
+                        }
+
+                        if (selectedTrackIds.isNotEmpty()) {
+                            // Listeden Kaldır
+                            IconButton(
+                                onClick = {
+                                    val toRemove = tracks.filter { it.id in selectedTrackIds }
+                                    toRemove.forEach { onRemoveTrackFromList(it) }
+                                    selectedTrackIds = emptySet()
+                                    isMultiSelectMode = false
+                                },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.PlaylistRemove,
+                                    contentDescription = "Listeden Kaldır",
+                                    tint = TextDim,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.width(4.dp))
+
+                            // Cihazdan Sil
+                            IconButton(
+                                onClick = { confirmDeleteMultipleTracks = true },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.DeleteForever,
+                                    contentDescription = "Cihazdan Sil",
+                                    tint = Color(0xFFFF453A),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.width(4.dp))
+                        }
+
+                        // Kapat (X)
+                        IconButton(
+                            onClick = {
+                                isMultiSelectMode = false
+                                selectedTrackIds = emptySet()
+                            },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = "Kapat",
+                                tint = TextWhite,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
             // SÜTUN BAŞLIĞI (# | PARÇA VE SANATÇI | X PARÇA — Windows src/main.c:2144-2160 ile Birebir)
             Row(
                 modifier = Modifier
@@ -1648,6 +1756,7 @@ fun MainScreen(
                     itemsIndexed(filteredTracks, key = { _, track -> track.id }) { index, track ->
                         val isCurrent = (track.id == currentPlayingTrackId)
                         val isDragging = (track.id == draggingTrackId)
+                        val isSelected = (track.id in selectedTrackIds)
                         TrackRowItem(
                             index = index,
                             track = track,
@@ -1655,21 +1764,31 @@ fun MainScreen(
                             isPlaying = isPlaying,
                             isDragging = isDragging,
                             dragOffsetY = if (isDragging) dragOffsetY else 0f,
+                            isMultiSelectMode = isMultiSelectMode,
+                            isSelected = isSelected,
                             onClick = {
-                                val realIndex = tracks.indexOfFirst { it.id == track.id }
-                                if (realIndex != -1) {
-                                    onPlayTrack(realIndex)
+                                if (isMultiSelectMode) {
+                                    selectedTrackIds = if (isSelected) selectedTrackIds - track.id else selectedTrackIds + track.id
+                                } else {
+                                    val realIndex = tracks.indexOfFirst { it.id == track.id }
+                                    if (realIndex != -1) {
+                                        onPlayTrack(realIndex)
+                                    }
                                 }
                             },
-                            onOpenMenu = { contextMenuTrack = track },
+                            onOpenMenu = {
+                                if (!isMultiSelectMode) {
+                                    contextMenuTrack = track
+                                }
+                            },
                             onDragStart = {
-                                if (searchQuery.isBlank()) {
+                                if (!isMultiSelectMode && searchQuery.isBlank()) {
                                     draggingTrackId = track.id
                                     dragOffsetY = 0f
                                 }
                             },
                             onDragDelta = { deltaY ->
-                                if (searchQuery.isBlank()) {
+                                if (!isMultiSelectMode && searchQuery.isBlank()) {
                                     dragOffsetY += deltaY
                                     val curIdx = tracks.indexOfFirst { it.id == draggingTrackId }
                                     if (curIdx != -1) {
@@ -1907,61 +2026,24 @@ fun MainScreen(
                     }
 
                     TrackContextActionRow(
-                        icon = Icons.Default.ContentCopy,
-                        label = "Parça Adını Kopyala",
-                        tint = TextWhite
+                        icon = Icons.Default.Checklist,
+                        label = "Birden Fazla Seç",
+                        tint = AccentPink
                     ) {
-                        val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cb.setPrimaryClip(ClipData.newPlainText("Parça Adı", selectedTrack.title))
+                        val tr = selectedTrack
                         contextMenuTrack = null
-                        Toast.makeText(context, "Parça adı kopyalandı!", Toast.LENGTH_SHORT).show()
+                        isMultiSelectMode = true
+                        selectedTrackIds = setOf(tr.id)
                     }
 
                     TrackContextActionRow(
                         icon = Icons.Default.Share,
                         label = "Parçayı Paylaş",
-                        tint = AccentPink
+                        tint = AccentOrange
                     ) {
                         val tr = selectedTrack
                         contextMenuTrack = null
                         onShareSingleTrack(tr)
-                    }
-
-                    val realIdxForMove = tracks.indexOfFirst { it.id == selectedTrack.id }
-                    if (realIdxForMove > 0) {
-                        TrackContextActionRow(
-                            icon = Icons.Default.ArrowUpward,
-                            label = "Bir Yukarı Taşı",
-                            tint = AccentOrange
-                        ) {
-                            val cur = tracks.indexOfFirst { it.id == selectedTrack.id }
-                            contextMenuTrack = null
-                            if (cur > 0) onMoveTrack(cur, cur - 1)
-                        }
-                    }
-
-                    if (realIdxForMove in 0 until tracks.lastIndex) {
-                        TrackContextActionRow(
-                            icon = Icons.Default.ArrowDownward,
-                            label = "Bir Aşağı Taşı",
-                            tint = AccentOrange
-                        ) {
-                            val cur = tracks.indexOfFirst { it.id == selectedTrack.id }
-                            contextMenuTrack = null
-                            if (cur in 0 until tracks.lastIndex) onMoveTrack(cur, cur + 1)
-                        }
-                    }
-
-                    if (realIdxForMove > 0) {
-                        TrackContextActionRow(
-                            icon = Icons.Default.VerticalAlignTop,
-                            label = "En Başa Al",
-                            tint = AccentPink
-                        ) {
-                            val cur = tracks.indexOfFirst { it.id == selectedTrack.id }
-                            contextMenuTrack = null
-                            if (cur > 0) onMoveTrack(cur, 0)
-                        }
                     }
 
                     TrackContextActionRow(
@@ -1987,6 +2069,42 @@ fun MainScreen(
                     Spacer(modifier = Modifier.height(12.dp))
                 }
             }
+        }
+
+        // ÇOKLU CİHAZDAN SİLME ONAY DİYALOĞU
+        if (confirmDeleteMultipleTracks && selectedTrackIds.isNotEmpty()) {
+            val count = selectedTrackIds.size
+            AlertDialog(
+                onDismissRequest = { confirmDeleteMultipleTracks = false },
+                containerColor = BgCard,
+                title = { Text("Seçilen $count Parça Silinsin mi?", color = TextWhite, fontWeight = FontWeight.Bold) },
+                text = {
+                    Text(
+                        "Seçtiğiniz $count müzik parçası cihazınızdan kalıcı olarak silinecek.",
+                        color = TextDim,
+                        fontSize = 13.sp
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            val toDelete = tracks.filter { it.id in selectedTrackIds }
+                            toDelete.forEach { onDeleteTrackFromDevice(it) }
+                            selectedTrackIds = emptySet()
+                            confirmDeleteMultipleTracks = false
+                            isMultiSelectMode = false
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF3B30))
+                    ) {
+                        Text("Cihazdan Sil ($count)", color = TextWhite, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmDeleteMultipleTracks = false }) {
+                        Text("Vazgeç", color = TextDim)
+                    }
+                }
+            )
         }
 
         // CİHAZDAN SİLME ONAY DİYALOĞU
@@ -3331,6 +3449,8 @@ fun TrackRowItem(
     isPlaying: Boolean,
     isDragging: Boolean = false,
     dragOffsetY: Float = 0f,
+    isMultiSelectMode: Boolean = false,
+    isSelected: Boolean = false,
     onClick: () -> Unit,
     onOpenMenu: () -> Unit,
     onDragStart: () -> Unit = {},
@@ -3359,6 +3479,9 @@ fun TrackRowItem(
                     isDragging -> Modifier
                         .background(Color(0xFF2E192D))
                         .border(1.5.dp, Brush.horizontalGradient(listOf(AccentOrange, AccentPink)), RoundedCornerShape(11.dp))
+                    isMultiSelectMode && isSelected -> Modifier
+                        .background(Color(0xFF28132B))
+                        .border(1.2.dp, AccentPink, RoundedCornerShape(11.dp))
                     isCurrent -> Modifier
                         .background(Color(0xFF1A121C))
                         .border(1.dp, AccentPink.copy(alpha = 0.42f), RoundedCornerShape(11.dp))
@@ -3372,14 +3495,35 @@ fun TrackRowItem(
             .padding(start = 8.dp, end = 2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = "${index + 1}",
-            fontSize = 12.sp,
-            fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
-            color = if (isCurrent) AccentOrange else TextMuted,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.width(26.dp)
-        )
+        if (isMultiSelectMode) {
+            Box(
+                modifier = Modifier
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(if (isSelected) AccentPink else Color.Transparent)
+                    .border(1.2.dp, if (isSelected) AccentPink else BorderDark, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isSelected) {
+                    Icon(
+                        Icons.Default.Check,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(13.dp)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(6.dp))
+        } else {
+            Text(
+                text = "${index + 1}",
+                fontSize = 12.sp,
+                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                color = if (isCurrent) AccentOrange else TextMuted,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.width(26.dp)
+            )
+        }
 
         Spacer(modifier = Modifier.width(4.dp))
 
@@ -3415,38 +3559,40 @@ fun TrackRowItem(
             )
         }
 
-        IconButton(onClick = onOpenMenu, modifier = Modifier.size(28.dp)) {
-            Icon(
-                Icons.Default.MoreVert,
-                contentDescription = "Parça Seçenekleri",
-                tint = TextMuted,
-                modifier = Modifier.size(16.dp)
-            )
-        }
+        if (!isMultiSelectMode) {
+            IconButton(onClick = onOpenMenu, modifier = Modifier.size(28.dp)) {
+                Icon(
+                    Icons.Default.MoreVert,
+                    contentDescription = "Parça Seçenekleri",
+                    tint = TextMuted,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
 
-        // Basılı tutup akıcı sürükleme tutamacı (Drag Handle)
-        Box(
-            modifier = Modifier
-                .size(30.dp)
-                .pointerInput(track.id) {
-                    detectDragGesturesAfterLongPress(
-                        onDragStart = { onDragStart() },
-                        onDrag = { change, dragAmount ->
-                            change.consume()
-                            onDragDelta(dragAmount.y)
-                        },
-                        onDragEnd = { onDragEnd() },
-                        onDragCancel = { onDragEnd() }
-                    )
-                },
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                Icons.Default.DragHandle,
-                contentDescription = "Sırayı Değiştir",
-                tint = if (isDragging) AccentOrange else TextMuted.copy(alpha = 0.5f),
-                modifier = Modifier.size(17.dp)
-            )
+            // Basılı tutup akıcı sürükleme tutamacı (Drag Handle)
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .pointerInput(track.id) {
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = { onDragStart() },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                onDragDelta(dragAmount.y)
+                            },
+                            onDragEnd = { onDragEnd() },
+                            onDragCancel = { onDragEnd() }
+                        )
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Default.DragHandle,
+                    contentDescription = "Sırayı Değiştir",
+                    tint = if (isDragging) AccentOrange else TextMuted.copy(alpha = 0.5f),
+                    modifier = Modifier.size(17.dp)
+                )
+            }
         }
     }
 }
