@@ -2185,7 +2185,12 @@ fun LiveUpdateDialog(
                     Spacer(modifier = Modifier.width(12.dp))
                     Text("Sunucudan son sürüm kontrol ediliyor...", color = TextDim, fontSize = 13.sp)
                 }
-
+            } else if (checkError) {
+                Text(
+                    "Güncelleme sunucusuna şu an ulaşılamadı.\nMevcut sürümünüz: v$APP_VERSION",
+                    color = TextDim,
+                    fontSize = 13.sp
+                )
             } else if (hasUpdate) {
                 Column {
                     Text(
