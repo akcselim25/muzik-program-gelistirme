@@ -1,5 +1,6 @@
-1.4.2
+1.4.3
 https://aurns.akcselim525.workers.dev/Aurns.apk
-- Kalıcı Kullanıcı Adı & Anlık İsim Senkronizasyonu: İsminizi değiştirdiğinizde arkadaşlarınızın listesinde adınız otomatik olarak anında güncellenir.
-- Sınırsız Kişilik Canlı Jam Odası & Çökme Koruması: Çoklu katılımcılı Jam odası tam senkron ve kararlı hale getirildi.
-- Menüde Yapımcı Muhammed Selim Akçelik İmzası eklendi.
+- Doğrudan Jam Odası Başlatma: Hem PC hem Mobilde arkadaş daveti beklemeden tek tıkla oda oluşturabilme eklendi.
+- Sıfır Veri Kaybı (Kalıcı Liste & İstekler): Güncelleme ve yeniden başlatmalarda kullanıcı adı, çalma listesi sırası ve bekleyen istekler asla silinmez.
+- Birden Fazla Seçim & Temizleme: Şarkı listesinde çoklu seçim, toplu listeden kaldırma ve toplu cihazdan silme.
+- 6 Kanallı Turbo Hızlı İndirme & 0 FPS Drop: Dünyanın en hafif müzik oynatıcısı mimarisi.

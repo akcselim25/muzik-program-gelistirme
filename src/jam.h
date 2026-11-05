@@ -50,6 +50,7 @@ void     Jam_GetPendingInviteInfo(wchar_t *nameBuf, wchar_t *tagBuf);
 BOOL     Jam_IsHost(void);
 
 // Sinirsiz katilimcili Jam: Aktif odadayken de yeni arkadaslari ayni odaya davet eder!
+void     Jam_CreateRoom(void);
 void     Jam_InviteFriend(const wchar_t *friendTag, const wchar_t *friendName);
 void     Jam_AcceptInvite(void);
 void     Jam_RejectInvite(void);

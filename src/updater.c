@@ -234,7 +234,7 @@ static DWORD WINAPI CheckUpdateThread(LPVOID param) {
                 }
             }
 
-            if (info->downloadUrl[0] == L'\0') {
+            if (info->downloadUrl[0] == L'\0' || wcsstr(info->downloadUrl, L".apk") != NULL) {
                 wcscpy(info->downloadUrl, DEFAULT_EXE_URL);
             }
 

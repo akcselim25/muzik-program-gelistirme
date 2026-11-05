@@ -98,8 +98,11 @@ import okhttp3.Request
 import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
+import org.json.JSONArray
+import org.json.JSONObject
+import android.os.Environment
 
-private const val APP_VERSION = "1.4.2"
+private const val APP_VERSION = "1.4.3"
 private const val VERSION_CHECK_URL = "https://aurns.akcselim525.workers.dev/version.txt"
 private const val APK_RELEASE_LATEST_URL = "https://aurns.akcselim525.workers.dev/Aurns.apk"
 
@@ -213,6 +216,9 @@ class MainActivity : ComponentActivity() {
         repeatMode = playerPrefs.getInt("repeat_mode", 0).coerceIn(0, 2)
         customFolderUri = playerPrefs.getString("custom_folder_uri", null)
 
+        val (_, savedHidden) = loadSavedPlaylistPersistence()
+        hiddenTrackIds.addAll(savedHidden)
+
         downloadManager = AudioDownloadManager(this)
         friendsManager = FriendsManager(this)
 
@@ -289,14 +295,19 @@ class MainActivity : ComponentActivity() {
                         currentTrackIndex = -1
                         isPlaying = false
                         mediaController?.stop()
+                        savePlaylistPersistence()
                     },
                     onShareSingleTrack = { track -> shareSingleTrack(track) },
                     onRemoveTrackFromList = { track ->
                         hiddenTrackIds.add(track.id)
                         removeTrackEntryById(track.id)
+                        savePlaylistPersistence()
                     },
                     onDeleteTrackFromDevice = { track -> deleteTrackFromDevice(track) },
-                    onMoveTrack = { from, to -> moveTrack(from, to) }
+                    onMoveTrack = { from, to ->
+                        moveTrack(from, to)
+                        savePlaylistPersistence()
+                    }
                 )
             }
         }
@@ -607,11 +618,109 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun savePlaylistPersistence() {
+        try {
+            val hiddenSet = hiddenTrackIds.map { it.toString() }.toSet()
+            playerPrefs.edit()
+                .putStringSet("hidden_track_ids", hiddenSet)
+                .commit()
+
+            val root = JSONObject().apply {
+                val orderArr = JSONArray()
+                for (t in tracks) {
+                    orderArr.put(JSONObject().apply {
+                        put("id", t.id)
+                        put("path", t.path)
+                        put("title", t.title)
+                        put("artist", t.artist)
+                    })
+                }
+                put("order", orderArr)
+                val hiddenArr = JSONArray()
+                for (hid in hiddenTrackIds) {
+                    hiddenArr.put(hid)
+                }
+                put("hidden", hiddenArr)
+            }
+            val jsonStr = root.toString()
+            File(filesDir, "aurns_playlist.json").writeText(jsonStr)
+            try {
+                val extFile = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "Aurns/.aurns_playlist.json")
+                extFile.parentFile?.mkdirs()
+                extFile.writeText(jsonStr)
+            } catch (_: Exception) {}
+        } catch (_: Exception) {}
+    }
+
+    private fun loadSavedPlaylistPersistence(): Pair<List<String>, Set<Long>> {
+        val savedPaths = mutableListOf<String>()
+        val savedHidden = mutableSetOf<Long>()
+        try {
+            val prefHidden = playerPrefs.getStringSet("hidden_track_ids", null)
+            if (prefHidden != null) {
+                for (s in prefHidden) {
+                    s.toLongOrNull()?.let { savedHidden.add(it) }
+                }
+            }
+
+            var fileContent: String? = null
+            val intFile = File(filesDir, "aurns_playlist.json")
+            if (intFile.exists()) {
+                fileContent = intFile.readText()
+            } else {
+                val extFile = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "Aurns/.aurns_playlist.json")
+                if (extFile.exists()) {
+                    fileContent = extFile.readText()
+                }
+            }
+
+            if (!fileContent.isNullOrBlank()) {
+                val root = JSONObject(fileContent)
+                val orderArr = root.optJSONArray("order")
+                if (orderArr != null) {
+                    for (i in 0 until orderArr.length()) {
+                        val obj = orderArr.getJSONObject(i)
+                        val p = obj.optString("path", "")
+                        if (p.isNotBlank()) savedPaths.add(p)
+                    }
+                }
+                val hiddenArr = root.optJSONArray("hidden")
+                if (hiddenArr != null) {
+                    for (i in 0 until hiddenArr.length()) {
+                        savedHidden.add(hiddenArr.getLong(i))
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+        return Pair(savedPaths, savedHidden)
+    }
+
     private fun refreshLocalTracksAsync(toastOnComplete: Boolean = false) {
         lifecycleScope.launch {
             val list = withContext(Dispatchers.IO) {
-                MusicScanner.scanLocalTracks(this@MainActivity, customFolderUri)
+                val scanned = MusicScanner.scanLocalTracks(this@MainActivity, customFolderUri)
                     .filterNot { it.id in hiddenTrackIds }
+
+                val (savedPaths, _) = loadSavedPlaylistPersistence()
+                if (savedPaths.isNotEmpty()) {
+                    val pathMap = scanned.associateBy { it.path }
+                    val ordered = mutableListOf<Track>()
+                    val usedPaths = HashSet<String>()
+                    for (p in savedPaths) {
+                        val tr = pathMap[p]
+                        if (tr != null && tr.id !in hiddenTrackIds && usedPaths.add(p)) {
+                            ordered.add(tr)
+                        }
+                    }
+                    for (tr in scanned) {
+                        if (!usedPaths.contains(tr.path)) {
+                            ordered.add(tr)
+                        }
+                    }
+                    ordered
+                } else {
+                    scanned
+                }
             }
             applyUpdatedTrackList(list)
             if (toastOnComplete) {
@@ -2744,6 +2853,63 @@ fun FriendsPanelScreen(
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Jam Odası Başlat Kartı (Oda henüz açılmamışsa doğrudan tek tıkla oda açma!)
+            if (!jamState.isActive && !jamState.isInviting) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Surface(
+                    onClick = {
+                        friendsManager.createJamRoom()
+                        Toast.makeText(context, "Jam odası açıldı!", Toast.LENGTH_SHORT).show()
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0xFF1E1428),
+                    border = BorderStroke(1.dp, Brush.horizontalGradient(listOf(AccentOrange, AccentPink))),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(Brush.horizontalGradient(listOf(AccentOrange, AccentPink))),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("🎧", fontSize = 16.sp)
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Jam Odası Başlat",
+                                color = TextWhite,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Oda aç, çevrimdışı/çevrimiçi arkadaşlarınla anlık senkron dinle",
+                                color = AccentOrange,
+                                fontSize = 10.sp
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = AccentOrange
+                        ) {
+                            Text(
+                                text = "+ Başlat",
+                                color = Color(0xFF050505),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
                             )
                         }
                     }

@@ -301,6 +301,7 @@ static RECT rcDlStage, rcDlCancel;
 static RECT rcFriendsBack, rcFriendsRefresh, rcCopyTag, rcEditName;
 static RECT rcFriendsTab0, rcFriendsTab1, rcFriendsTab2;
 static RECT rcFriendSendBtn;
+static RECT rcJamStartRoomBtn;
 static RECT rcFriendActionBtns[MAX_FRIENDS];
 static RECT rcFriendRemoveBtns[MAX_FRIENDS];
 static RECT rcReqAcceptBtns[MAX_REQUESTS];
@@ -2810,6 +2811,36 @@ static void RenderUI(HDC hdc, const RECT *clientRc) {
             int contentTop = headerH + S(150);
 
             if (g_friendsTab == FRIENDS_TAB_LIST) {
+                rcJamStartRoomBtn = (RECT){0};
+                int cardOffsetY = 0;
+                if (Jam_GetState() == JAM_STATE_NONE) {
+                    rcJamStartRoomBtn = (RECT){ offX + S(12), contentTop + S(2), offX + sbW - S(12), contentTop + S(46) };
+                    DrawSmoothRoundRect(&rcJamStartRoomBtn, S(11), RGB(28, 16, 32), 255, COLOR_ACCENT_PINK, 170);
+
+                    RECT rcJamIcon = { rcJamStartRoomBtn.left + S(8), rcJamStartRoomBtn.top, rcJamStartRoomBtn.left + S(32), rcJamStartRoomBtn.bottom };
+                    SelectObject(hdc, g_hFontIcons);
+                    SetTextColor(hdc, COLOR_ACCENT_PINK);
+                    DrawUiText(hdc, L"\uE716", &rcJamIcon, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+                    RECT rcJamT = { rcJamStartRoomBtn.left + S(34), rcJamStartRoomBtn.top + S(6), rcJamStartRoomBtn.right - S(68), rcJamStartRoomBtn.top + S(24) };
+                    SelectObject(hdc, g_hFontBold);
+                    SetTextColor(hdc, COLOR_TEXT_WHITE);
+                    DrawUiText(hdc, L"Jam Odası Başlat", &rcJamT, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+                    RECT rcJamS = { rcJamStartRoomBtn.left + S(34), rcJamStartRoomBtn.top + S(23), rcJamStartRoomBtn.right - S(68), rcJamStartRoomBtn.bottom - S(5) };
+                    SelectObject(hdc, g_hFontMicro);
+                    SetTextColor(hdc, COLOR_ACCENT_ORANGE);
+                    DrawUiText(hdc, L"Oda aç, anlık senkron dinle", &rcJamS, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+                    RECT rcJamAct = { rcJamStartRoomBtn.right - S(64), rcJamStartRoomBtn.top + S(8), rcJamStartRoomBtn.right - S(8), rcJamStartRoomBtn.bottom - S(8) };
+                    DrawSmoothRoundRect(&rcJamAct, S(8), COLOR_ACCENT_ORANGE, 255, 0, 0);
+                    SelectObject(hdc, g_hFontMicro);
+                    SetTextColor(hdc, RGB(5, 5, 5));
+                    DrawUiText(hdc, L"+ Başlat", &rcJamAct, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+                    cardOffsetY = S(50);
+                }
+
                 int fCount = Friends_GetFriendCount();
                 for (int k = 0; k < MAX_FRIENDS; k++) {
                     rcFriendActionBtns[k] = (RECT){0};
@@ -2817,13 +2848,13 @@ static void RenderUI(HDC hdc, const RECT *clientRc) {
                 }
 
                 if (fCount == 0) {
-                    RECT rcEmptyF = { offX + S(18), contentTop + S(20), offX + sbW - S(18), contentTop + S(110) };
+                    RECT rcEmptyF = { offX + S(18), contentTop + cardOffsetY + S(16), offX + sbW - S(18), contentTop + cardOffsetY + S(100) };
                     SelectObject(hdc, g_hFontSmall);
                     SetTextColor(hdc, COLOR_TEXT_MUTED);
                     DrawUiText(hdc, L"Henüz ekli arkadaşın yok.\n\n'+ Ekle' sekmesinden arkadaşının etiketini girerek davet gönderebilirsin.", &rcEmptyF, DT_CENTER | DT_TOP | DT_WORDBREAK);
                 } else {
                     for (int i = 0; i < fCount; i++) {
-                        int cardY = contentTop + i * S(60);
+                        int cardY = contentTop + cardOffsetY + i * S(60);
                         if (cardY + S(54) > h - S(8)) break;
 
                         const FriendItem *fi = Friends_GetFriend(i);
@@ -4372,6 +4403,15 @@ static LRESULT CALLBACK MainWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
                     }
 
                     if (g_friendsTab == FRIENDS_TAB_LIST) {
+                        if (Jam_GetState() == JAM_STATE_NONE && PtInRect(&rcJamStartRoomBtn, pt)) {
+                            Jam_CreateRoom();
+                            StartAnimLoop(hWnd);
+                            g_sidebarDragStartX = -1;
+                            g_pressedZone = ZONE_NONE;
+                            ReleaseCapture();
+                            InvalidateRect(hWnd, NULL, FALSE);
+                            return 0;
+                        }
                         for (int fi = 0; fi < Friends_GetFriendCount(); fi++) {
                             if (PtInRect(&rcFriendActionBtns[fi], pt)) {
                                 const FriendItem *fItem = Friends_GetFriend(fi);

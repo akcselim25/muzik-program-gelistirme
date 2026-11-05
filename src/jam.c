@@ -291,6 +291,41 @@ void Jam_GetPendingInviteInfo(wchar_t *nameBuf, wchar_t *tagBuf) {
     }
 }
 
+void Jam_CreateRoom(void) {
+    if (g_jam.state != JAM_STATE_NONE && g_jam.jamId[0]) {
+        return; // Zaten bir odadayiz
+    }
+
+    wchar_t myTag[32] = {0};
+    wchar_t myName[64] = {0};
+    Friends_GetMyTag(myTag, 32);
+    Friends_GetMyName(myName, 64);
+
+    char uMyTag[128] = {0};
+    char uMyName[128] = {0};
+    char myKey[64] = {0};
+    WideCharToMultiByte(CP_UTF8, 0, myTag, -1, uMyTag, 127, NULL, NULL);
+    WideCharToMultiByte(CP_UTF8, 0, myName, -1, uMyName, 127, NULL, NULL);
+    Network_TagToTopicKeyW(myTag, myKey, sizeof(myKey));
+    SanitizeFieldUtf8(uMyTag);
+    SanitizeFieldUtf8(uMyName);
+
+    ResetRoomInternal(FALSE);
+    snprintf(g_jam.jamId, sizeof(g_jam.jamId), "jam_%s_%lu", myKey, (unsigned long)GetTickCount());
+    g_jam.state = JAM_STATE_ACTIVE;
+    g_jam.isHost = TRUE;
+    g_jam.memberCount = 0;
+    wcsncpy(g_jam.syncStatus, L"Jam odası oluşturuldu • Müzik başlat ve arkadaşlarını davet et", 127);
+
+    char roomTopic[160];
+    FormatRoomTopic(g_jam.jamId, roomTopic, sizeof(roomTopic));
+    Network_Subscribe(roomTopic);
+
+    char joinPayload[256];
+    snprintf(joinPayload, sizeof(joinPayload), "JAM_JOIN|%s|%s|%s", uMyTag, uMyName, g_jam.jamId);
+    Network_Publish(roomTopic, joinPayload);
+}
+
 void Jam_InviteFriend(const wchar_t *friendTag, const wchar_t *friendName) {
     if (!friendTag || !friendTag[0]) return;
     if (FindMemberIndex(friendTag) >= 0) return; // Zaten odada!

@@ -345,8 +345,21 @@ class FriendsManager(private val context: Context) {
         var friendsJson = prefs.getString("friends_json", "[]") ?: "[]"
         var pendingJson = prefs.getString("pending_json", "[]") ?: "[]"
 
-        // Eğer SharedPreferences boşsa (uygulama yeni kurulduysa / güncellendiyse), harici yedekten kurtar!
+        // Eğer SharedPreferences boşsa (uygulama yeni kurulduysa / güncellendiyse), önce dahili sonra harici yedekten kurtar!
         if (friendsJson == "[]" || pendingJson == "[]") {
+            try {
+                val intFile = File(context.filesDir, "aurns_friends.json")
+                if (intFile.exists()) {
+                    val root = JSONObject(intFile.readText())
+                    if (friendsJson == "[]") {
+                        friendsJson = root.optJSONArray("friends")?.toString() ?: "[]"
+                    }
+                    if (pendingJson == "[]") {
+                        pendingJson = root.optJSONArray("pending")?.toString() ?: "[]"
+                    }
+                }
+            } catch (_: Exception) {}
+
             try {
                 val extFile = getExternalFriendsBackupFile()
                 if (extFile != null && extFile.exists()) {
@@ -449,15 +462,17 @@ class FriendsManager(private val context: Context) {
         prefs.edit()
             .putString("friends_json", fStr)
             .putString("pending_json", pStr)
-            .apply()
+            .commit()
 
-        // Uygulama silinse dahi arkadaşlar ASLA kaybolmasın: harici Music/Aurns klasörüne yedekle!
+        // Uygulama silinse dahi arkadaşlar ASLA kaybolmasın: hem dahili filesDir hem harici Music/Aurns klasörüne yedekle!
         try {
             val root = JSONObject().apply {
                 put("friends", fArr)
                 put("pending", pArr)
             }
-            getExternalFriendsBackupFile()?.writeText(root.toString())
+            val jsonStr = root.toString()
+            File(context.filesDir, "aurns_friends.json").writeText(jsonStr)
+            getExternalFriendsBackupFile()?.writeText(jsonStr)
         } catch (_: Exception) {}
     }
 
@@ -1409,6 +1424,35 @@ class FriendsManager(private val context: Context) {
     }
 
     // ==================== SINIRSIZ KİŞİLİK JAM KONTROLLERİ ====================
+
+    fun createJamRoom(): String {
+        val cur = _jamState.value
+        if (cur.isActive && cur.jamId.isNotBlank()) {
+            return cur.jamId
+        }
+        val myKey = tagToTopicKey(_myTag.value).ifBlank { "aurns" }
+        val newId = "jam_${myKey}_${System.currentTimeMillis() % 1000000}"
+
+        _jamState.value = JamRoomState(
+            isActive = true,
+            isInviting = false,
+            jamId = newId,
+            members = emptyList(),
+            syncStatus = "Jam odası oluşturuldu • Müzik başlat ve arkadaşlarını davet et"
+        )
+        updateJamLocks(keepAwake = true)
+
+        val myTagClean = sanitizeField(_myTag.value)
+        val myNameClean = sanitizeField(_myName.value)
+        val joinPayload = "JAM_JOIN|$myTagClean|$myNameClean|$newId"
+
+        scope.launch {
+            subscribeTopic(roomTopic(newId))
+            delay(80)
+            publishAll(roomTopic(newId), joinPayload, retain = false)
+        }
+        return newId
+    }
 
     fun inviteFriendToJam(friendTag: String, friendName: String = "") {
         if (friendTag.isBlank() || sameUserTag(friendTag, _myTag.value)) return
