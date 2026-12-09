@@ -152,24 +152,21 @@ actor InnertubeResolver {
         }
 
         let task = Task<StreamInfo?, Never> {
-            // IOS + ANDROID_VR istemcilerini paralel yarıştır: ilk M4A/AAC yanıtı anında kazanır (~200-350ms!)
-            let fastWinner: StreamInfo? = await withTaskGroup(of: StreamInfo?.self) { group in
-                group.addTask { await self.tryResolveWithIos(videoId: clean) }
-                group.addTask { await self.tryResolveWithAndroidVr(videoId: clean) }
-                var fallback: StreamInfo? = nil
-                for await info in group {
-                    if let info {
-                        if info.fileExt == "m4a" {
-                            group.cancelAll()
-                            return info
-                        }
-                        if fallback == nil { fallback = info }
-                    }
-                }
-                return fallback
+            // VISIONOS + visitorData tüm byte aralıklarında 403'süz en kararlı istemci!
+            if let v = await self.tryResolveWithVisionOs(videoId: clean) {
+                return v
             }
-            if let fastWinner { return fastWinner }
-            return await self.tryResolveWithVisionOs(videoId: clean)
+            if bypassCache {
+                self.cachedVisitorId = nil
+                self.visitorIdDate = nil
+                if let v2 = await self.tryResolveWithVisionOs(videoId: clean) {
+                    return v2
+                }
+            }
+            if let vr = await self.tryResolveWithAndroidVr(videoId: clean) {
+                return vr
+            }
+            return await self.tryResolveWithIos(videoId: clean)
         }
 
         inFlightResolves[clean] = task

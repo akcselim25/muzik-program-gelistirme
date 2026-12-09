@@ -12,10 +12,11 @@ android {
         applicationId = "com.aurns.player"
         minSdk = 26
         targetSdk = 34
-        versionCode = 7
-        versionName = "1.4.3"
+        versionCode = 28
+        versionName = "1.9.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        resourceConfigurations += listOf("tr", "en")
         vectorDrawables {
             useSupportLibrary = true
         }
@@ -32,8 +33,12 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
-            isShrinkResources = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
             signingConfig = signingConfigs.getByName("aurnsRelease")
         }
     }
@@ -53,7 +58,11 @@ android {
 
     packaging {
         resources {
-            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            excludes += listOf(
+                "/META-INF/{AL2.0,LGPL2.1}",
+                "DebugProbesKt.bin",
+                "kotlin-tooling-metadata.json"
+            )
         }
     }
 }
@@ -69,7 +78,7 @@ dependencies {
     implementation(composeBom)
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
-    implementation("androidx.compose.ui:ui-tooling-preview")
+    debugImplementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.compose.animation:animation")
@@ -81,12 +90,12 @@ dependencies {
 
     // Ultra Hafif Ağ & YouTube İç API (Innertube Doğrudan İndirici)
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation("org.json:json:20240303")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 
     // Albüm Kapakları Görsel Yükleyici
     implementation("io.coil-kt:coil-compose:2.7.0")
 
-    // Test
+    // Test (Android cihazda org.json yerleşiktir; sadece yerel JVM testleri için eklenir)
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

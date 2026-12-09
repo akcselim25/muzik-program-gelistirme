@@ -37,8 +37,6 @@ void     Jam_CheckTimeouts(void);
 int      Jam_GetMemberCount(void);
 BOOL     Jam_IsFriendInJam(const wchar_t *friendTag);
 void     Jam_FormatBannerHeadline(wchar_t *buf, int maxLen);
-void     Jam_GetPartnerName(wchar_t *buf, int maxLen);
-void     Jam_GetPartnerTag(wchar_t *buf, int maxLen);
 
 void     Jam_SetSyncStatus(const wchar_t *statusText, BOOL isDownloading, const wchar_t *missingTrack);
 void     Jam_GetSyncStatus(wchar_t *buf, int maxLen);
@@ -48,13 +46,18 @@ void     Jam_GetMissingTrack(wchar_t *buf, int maxLen);
 BOOL     Jam_HasPendingInvite(void);
 void     Jam_GetPendingInviteInfo(wchar_t *nameBuf, wchar_t *tagBuf);
 BOOL     Jam_IsHost(void);
+const char* Jam_GetRoomId(void);
+BOOL     Jam_NormalizeRoomCode(const wchar_t *rawInput, char *outId, int maxLen);
+void     Jam_GetRoomDisplayCode(wchar_t *outBuf, int maxLen);
 
 // Sinirsiz katilimcili Jam: Aktif odadayken de yeni arkadaslari ayni odaya davet eder!
 void     Jam_CreateRoom(void);
+BOOL     Jam_JoinRoomByCode(const wchar_t *rawCode);
 void     Jam_InviteFriend(const wchar_t *friendTag, const wchar_t *friendName);
 void     Jam_AcceptInvite(void);
 void     Jam_RejectInvite(void);
 void     Jam_Leave(void);
+void     Jam_OnNetworkConnected(void);
 
 // Karsidan gelen senkronizasyon olaylarini ve tekil durum isteklerini okur
 BOOL     Jam_PollRemoteSync(JamRemoteSync *outSync);

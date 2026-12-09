@@ -4,21 +4,22 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>ΛURNS - Ultra Hafif Canlı Senkron Müzik Oynatıcı</title>
+    <link rel="icon" type="image/png" href="/logo.png">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <style>
         :root {
-            --bg-deep: #07070A;
-            --bg-card: rgba(18, 17, 24, 0.85);
+            --bg-deep: #000000;
+            --bg-card: rgba(18, 18, 18, 0.94);
             --card-border: rgba(255, 255, 255, 0.08);
-            --accent-orange: #FF6B35;
-            --accent-pink: #FF2E93;
-            --accent-green: #3CE678;
-            --gradient-accent: linear-gradient(135deg, #FF6B35 0%, #FF2E93 100%);
+            --accent-orange: #6B99FF;
+            --accent-pink: #2652D7;
+            --accent-green: #16358A;
+            --gradient-accent: linear-gradient(135deg, #16358A 0%, #2652D7 100%);
             --text-main: #FFFFFF;
-            --text-dim: #9E9EA8;
-            --text-muted: #5F5E6B;
+            --text-dim: #B3B3B3;
+            --text-muted: #727272;
         }
 
         * {
@@ -48,7 +49,7 @@
             width: 480px;
             height: 480px;
             border-radius: 50%;
-            background: radial-gradient(circle, rgba(255, 107, 53, 0.15) 0%, rgba(255, 46, 147, 0.08) 50%, transparent 70%);
+            background: radial-gradient(circle, rgba(22, 53, 138, 0.28) 0%, rgba(38, 82, 215, 0.08) 50%, transparent 70%);
             top: 15%;
             left: 50%;
             transform: translateX(-50%);
@@ -80,23 +81,21 @@
             display: inline-flex;
             align-items: center;
             justify-content: center;
-            width: 76px;
-            height: 76px;
-            border-radius: 22px;
-            background: linear-gradient(145deg, #1A1822 0%, #0E0D14 100%);
-            border: 1px solid rgba(255, 107, 53, 0.25);
-            box-shadow: 0 12px 30px rgba(255, 46, 147, 0.2);
+            width: 88px;
+            height: 88px;
+            border-radius: 19px;
+            overflow: hidden;
+            border: none;
+            box-shadow: 0 14px 38px rgba(38, 82, 215, 0.46), 0 4px 14px rgba(0, 0, 0, 0.65);
             margin-bottom: 20px;
             position: relative;
         }
 
-        .logo-symbol {
-            font-size: 38px;
-            font-weight: 800;
-            background: var(--gradient-accent);
-            -webkit-background-clip: text;
-            -webkit-text-fill-color: transparent;
-            line-height: 1;
+        .logo-img {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            display: block;
         }
 
         .status-badge {
@@ -105,9 +104,9 @@
             gap: 6px;
             padding: 6px 14px;
             border-radius: 20px;
-            background: rgba(255, 107, 53, 0.1);
-            border: 1px solid rgba(255, 107, 53, 0.25);
-            color: #FFA575;
+            background: rgba(22, 53, 138, 0.24);
+            border: 1px solid rgba(38, 82, 215, 0.48);
+            color: #6B99FF;
             font-size: 12px;
             font-weight: 700;
             letter-spacing: 0.5px;
@@ -119,8 +118,8 @@
             width: 7px;
             height: 7px;
             border-radius: 50%;
-            background: var(--accent-green);
-            box-shadow: 0 0 8px var(--accent-green);
+            background: #2652D7;
+            box-shadow: 0 0 8px #6B99FF;
             animation: pulse 2s infinite;
         }
 
@@ -177,22 +176,26 @@
         .btn-primary {
             background: var(--gradient-accent);
             color: #FFFFFF;
-            box-shadow: 0 10px 28px rgba(255, 107, 53, 0.38);
+            box-shadow: 0 10px 28px rgba(22, 53, 138, 0.42);
             border: none;
         }
 
         .btn-primary:hover {
-            box-shadow: 0 14px 34px rgba(255, 107, 53, 0.5);
+            box-shadow: 0 14px 34px rgba(38, 82, 215, 0.52);
+        }
+
+        .btn-primary .btn-icon {
+            background: rgba(255, 255, 255, 0.16);
         }
 
         .btn-secondary {
-            background: #191822;
+            background: #181818;
             color: #FFFFFF;
             border: 1px solid rgba(255, 255, 255, 0.1);
         }
 
         .btn-secondary:hover {
-            background: #201E2B;
+            background: #242424;
             border-color: rgba(255, 255, 255, 0.2);
         }
 
@@ -309,28 +312,28 @@
         <div class="glass-card">
             
             <div class="logo-wrap">
-                <span class="logo-symbol">Λ</span>
+                <img src="/logo.png" alt="AURNS Logo" class="logo-img">
             </div>
 
             <div>
                 <div class="status-badge">
                     <span class="dot"></span>
-                    <span>v1.4.3 Canlı Sürüm</span>
+                    <span>v1.9.0 Canlı Sürüm</span>
                 </div>
             </div>
 
             <h1>ΛURNS</h1>
             <p class="tagline">
-                Bilgisayar ve Mobil arasında %100 eşit, sınırsız kişilik canlı Jam odalı, reklamsız ve ultra hafif müzik çalar.
+                PC'de ~0.11 MB RAM &amp; %0 boşta kaynak tüketimi, Android'de 3.2 MB ultra-hafif R8 paket, Spotify çalma listesi içe aktarma, indirmeden listeye ekleme (+ Liste), anında direkt akış ve canlı Jam.
             </p>
 
             <div class="btn-stack">
-                <a href="/Aurns-v1.4.3.apk" class="btn btn-primary" download>
+                <a href="/Aurns-v1.9.0.apk" class="btn btn-primary" download>
                     <div class="btn-left">
                         <div class="btn-icon">📱</div>
                         <div>
-                            <span class="btn-title">Android APK İndir (v1.4.3)</span>
-                            <span class="btn-sub">v1.4.3 • 13.1 MB • Android 8.0+ • 6 Kanallı Turbo</span>
+                            <span class="btn-title">Android APK İndir (v1.9.0)</span>
+                            <span class="btn-sub">v1.9.0 • 3.2 MB (R8 Ultra Hafif) • Android 8.0+ • Spotify &amp; Senkron</span>
                         </div>
                     </div>
                     <div class="btn-arrow">↓</div>
@@ -341,7 +344,7 @@
                         <div class="btn-icon">💻</div>
                         <div>
                             <span class="btn-title">Windows EXE İndir</span>
-                            <span class="btn-sub">v1.4.3 • 350 KB • Windows 10/11 Tek Tık</span>
+                            <span class="btn-sub">v1.9.0 • 453 KB • Boşta ~0.11 MB RAM · %0 CPU &amp; %0 GPU</span>
                         </div>
                     </div>
                     <div class="btn-arrow">↓</div>
@@ -350,34 +353,34 @@
 
             <div class="features-card">
                 <div class="features-header">
-                    <span>⚡ PC & Mobil %100 Birebir Özellikler</span>
+                    <span>⚡ v1.9.0 Yenilikler • PC &amp; Mobil %100 Birebir</span>
                 </div>
 
                 <div class="feature-item">
                     <span class="feature-bullet">◆</span>
                     <div>
-                        <strong>Sınırsız Canlı Jam Odası:</strong> Arkadaşlarını davet et, PC ve Mobil fark etmeksizin milisaniyelik tam senkron müzik dinle.
+                        <strong>Spotify Çalma Listesi İçe Aktarma (PC &amp; APK):</strong> Herhangi bir Spotify çalma listesi veya albüm linkini yapıştır; ister indirerek ekle, ister indirmeden direkt akış olarak listeye ekleyip anında çal.
                     </div>
                 </div>
 
                 <div class="feature-item">
                     <span class="feature-bullet">◆</span>
                     <div>
-                        <strong>Kalıcı İsim & Canlı Rehber:</strong> İsmini değiştirdiğinde arkadaşının ekranında adın canlı olarak anında güncellenir.
+                        <strong>İndirmeden Listeye Ekleme (+ Liste) &amp; Anında Akış:</strong> Arama sonuçlarındaki <em>+ Liste</em> düğmesiyle parçaları indirmeden çalma listene ekle; 4 kanallı RAM tamponu ve DASH MP4 başlık onarımıyla sıfır takılmayla anında dinle.
                     </div>
                 </div>
 
                 <div class="feature-item">
                     <span class="feature-bullet">◆</span>
                     <div>
-                        <strong>6 Kanallı Turbo İndirici:</strong> YouTube hız limitlerini aşan ultra hızlı M4A ses çözücü motoru.
+                        <strong>Ultra-Hafiflik Rekoru (PC &amp; APK):</strong> Windows sürümü müzik çalmıyorken sıfır arka plan işlemiyle boşta yalnızca <em>~0.11 MB RAM</em> ve <em>%0 CPU</em> tüketir; Android APK R8 küçültmesiyle yalnızca <em>3.2 MB</em>.
                     </div>
                 </div>
 
                 <div class="feature-item">
                     <span class="feature-bullet">◆</span>
                     <div>
-                        <strong>Bulut & Otomatik Güncelleme:</strong> Yeni bir sürüm çıktığında uygulama içinden tek tıkla otomatik yenilenir.
+                        <strong>İsimli Liste Paylaşımı, PC ↔ Telefon Senkron &amp; Canlı Jam:</strong> Seçili çalma listesini ismiyle paylaş, cihazlarını gerçek zamanlı eşitle ve arkadaşlarınla milisaniye hassasiyetinde Jam yap.
                     </div>
                 </div>
             </div>

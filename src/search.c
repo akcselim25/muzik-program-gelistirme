@@ -1,102 +1,65 @@
 #include <windows.h>
-#include <commctrl.h>
 #include <shlwapi.h>
 #include <shlobj.h>
+#include <winhttp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <olectl.h>
-#include <dwmapi.h>
 #include "search.h"
 #include "playlist.h"
+#include "dl_speed.h"
+#include "innertube.h"
+#include "updater.h"
 
-// Premium Obsidian & Sunset-Neon Renk Paleti
-#define COLOR_ACCENT_ORANGE RGB(255, 146, 92)   // #FF925C Turuncu Vurgu
-#define COLOR_ACCENT_PINK   RGB(240, 68, 184)   // #F044B8 Pembe Vurgu
-#define COLOR_ACCENT_PURPLE RGB(139, 53, 255)   // #8B35FF Mor Vurgu
+static HWND             g_hNotifyWnd = NULL;
+static CRITICAL_SECTION g_searchCs;
+static BOOL             g_searchCsReady = FALSE;
 
-#define COLOR_SEARCH_BG     RGB(5, 5, 5)        // #050505 Ana Arka Plan
-#define COLOR_SEARCH_CARD   RGB(16, 16, 16)     // #101010 Kart ve Panel Arka Planı
-#define COLOR_SEARCH_BOX    RGB(24, 24, 24)     // #181818 İkincil Yüzey
-#define COLOR_SEARCH_LIST   RGB(16, 16, 16)     // #101010 Kart ve Panel Arka Planı
-#define COLOR_SEARCH_BORDER RGB(38, 38, 38)     // #262626 Kenarlıklar
+static wchar_t          g_downloadFolder[MAX_PATH] = {0};
+static wchar_t          g_activeDlTitle[256] = {0};
+static wchar_t          g_activeDlId[64] = {0};
 
-#define MAX_SEARCH_RESULTS  30
-
+#define SEARCH_DL_QUEUE_MAX 64
 typedef struct {
     wchar_t id[64];
-    wchar_t rawTitle[256];
-    wchar_t cleanTitle[256];
-    wchar_t uploader[128];
     wchar_t url[512];
-    wchar_t source[32];
-    int duration;
-    IPicture *pThumb;
-} SearchItem;
+    wchar_t title[256];
+    wchar_t folder[MAX_PATH];
+} SearchDlQueueItem;
 
-static HWND g_hDlg = NULL;
-static HWND g_hParent = NULL;
-static HWND g_hEditQuery = NULL;
-static HWND g_hBtnSearch = NULL;
-static HWND g_hLblFolder = NULL;
-static HWND g_hBtnFolder = NULL;
-static HWND g_hListResults = NULL;
-static HWND g_hBtnDownload = NULL;
-static HWND g_hLblStatus = NULL;
+static SearchDlQueueItem g_dlQueue[SEARCH_DL_QUEUE_MAX];
+static int               g_dlQueueCount = 0;
+static SearchDlQueueItem g_activeItem;
+static BOOL              g_hasActiveItem = FALSE;
+static volatile LONG     g_dlCancelAll = 0;
+static DlControl         g_dlCtrl;
+static HANDLE            g_dlThreadHandle = NULL;
+static SearchDownloadHookFn g_dlTestHook = NULL;
 
-static wchar_t g_downloadFolder[MAX_PATH] = {0};
-static wchar_t g_activeDlTitle[256] = {0};
-static SearchItem *g_results = NULL; // Yalnızca pencere açıkken bellekte tutulur (0 KB boşta RAM!)
-static int g_resultCount = 0;
-static volatile BOOL g_isSearching = FALSE;
-static volatile BOOL g_isDownloading = FALSE;
-static volatile int  g_downloadPct = -1;
-static volatile LONG g_searchGen = 0;
-
-#define IDC_SEARCH_EDIT         2001
-#define IDC_SEARCH_BTN          2002
-#define IDC_SEARCH_FOLDER_LBL   2003
-#define IDC_SEARCH_FOLDER_BTN   2004
-#define IDC_SEARCH_LIST         2005
-#define IDC_SEARCH_DOWN         2006
-#define IDC_SEARCH_STAT         2007
-
-#define WM_APP_SEARCH_DONE       (WM_APP + 201)
-#define WM_APP_DOWN_DONE         (WM_APP + 202)
-#define WM_APP_THUMB_READY       (WM_APP + 203)
-#define WM_APP_DOWN_PROGRESS     (WM_APP + 204)
-
-static int CALLBACK EnumFontCheckProcS(const LOGFONTW *lpelfe, const TEXTMETRICW *lpntme, DWORD FontType, LPARAM lParam) {
-    (void)lpelfe; (void)lpntme; (void)FontType;
-    *(BOOL*)lParam = TRUE;
-    return 0;
-}
-
-static void GetCachedSearchFonts(const wchar_t **outTextFont, const wchar_t **outIconFont) {
-    static BOOL s_probed = FALSE;
-    static BOOL s_hasVarText = FALSE;
-    static BOOL s_hasFluent = FALSE;
-    if (!s_probed) {
-        s_probed = TRUE;
-        HDC hdc = GetDC(NULL);
-        if (hdc) {
-            LOGFONTW lf = {0};
-            lf.lfCharSet = DEFAULT_CHARSET;
-            wcscpy(lf.lfFaceName, L"Segoe UI Variable Text");
-            EnumFontFamiliesExW(hdc, &lf, (FONTENUMPROCW)EnumFontCheckProcS, (LPARAM)&s_hasVarText, 0);
-            wcscpy(lf.lfFaceName, L"Segoe Fluent Icons");
-            EnumFontFamiliesExW(hdc, &lf, (FONTENUMPROCW)EnumFontCheckProcS, (LPARAM)&s_hasFluent, 0);
-            ReleaseDC(NULL, hdc);
-        }
-    }
-    *outTextFont = s_hasVarText ? L"Segoe UI Variable Text" : L"Segoe UI";
-    *outIconFont = s_hasFluent  ? L"Segoe Fluent Icons"     : L"Segoe MDL2 Assets";
-}
+static SearchEngineItem g_results[SEARCH_MAX_RESULTS];
+static int              g_resultCount = 0;
+static volatile LONG    g_isSearching = 0;
+static volatile LONG    g_isDownloading = 0;
+static volatile LONG    g_downloadPct = -1;
+static volatile LONG    g_downloadingIdx = -1;
+static volatile LONG    g_searchGen = 0;
+static volatile LONG    g_searchCancelSlots[16] = {0};
 
 void Search_GetActiveDownloadTitle(wchar_t *outTitle, int maxLen) {
     if (!outTitle || maxLen <= 0) return;
-    wcsncpy(outTitle, g_activeDlTitle, maxLen - 1);
-    outTitle[maxLen - 1] = L'\0';
+    if (g_searchCsReady) {
+        EnterCriticalSection(&g_searchCs);
+        wcsncpy(outTitle, g_activeDlTitle, maxLen - 1);
+        outTitle[maxLen - 1] = L'\0';
+        LeaveCriticalSection(&g_searchCs);
+    } else {
+        wcsncpy(outTitle, g_activeDlTitle, maxLen - 1);
+        outTitle[maxLen - 1] = L'\0';
+    }
+}
+
+const wchar_t* Search_GetDownloadFolder(void) {
+    return g_downloadFolder;
 }
 
 static int ParseYtDlpPercentLine(const char *line) {
@@ -118,17 +81,267 @@ static int ParseYtDlpPercentLine(const char *line) {
     return (int)(val + 0.5);
 }
 
-BOOL Search_RunYtDlpDownload(const wchar_t *targetSpec,
-                             const wchar_t *destFolder,
-                             volatile LONG *pCancelFlag,
-                             YtDlpProgressFn onProgress,
-                             void *userData) {
-    if (!targetSpec || !targetSpec[0] || !destFolder || !destFolder[0]) return FALSE;
+static BOOL FileExistsNonDirW(const wchar_t *path) {
+    if (!path || !path[0]) return FALSE;
+    DWORD attr = GetFileAttributesW(path);
+    return (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY));
+}
+
+static BOOL DownloadBinaryWinHttpWithRedirect(const wchar_t *url, const wchar_t *destPath, volatile LONG *pCancelFlag) {
+    if (!url || !destPath) return FALSE;
+    URL_COMPONENTS uc;
+    wchar_t host[256] = {0}, pathBuf[2048] = {0};
+    memset(&uc, 0, sizeof(uc));
+    uc.dwStructSize = sizeof(uc);
+    uc.lpszHostName = host;
+    uc.dwHostNameLength = 255;
+    uc.lpszUrlPath = pathBuf;
+    uc.dwUrlPathLength = 2047;
+    if (!WinHttpCrackUrl(url, 0, 0, &uc) || !host[0] || !pathBuf[0]) return FALSE;
+
+    DWORD accessTypes[2] = { WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY };
+    BOOL ok = FALSE;
+    for (int modeIdx = 0; modeIdx < 2 && !ok; modeIdx++) {
+        if (pCancelFlag && *pCancelFlag != 0) break;
+        HINTERNET hSession = WinHttpOpen(L"Aurns/1.0", accessTypes[modeIdx], WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+        if (!hSession) continue;
+        WinHttpSetTimeouts(hSession, 10000, 10000, 20000, 30000);
+
+        HINTERNET hConnect = WinHttpConnect(hSession, host, uc.nPort, 0);
+        if (!hConnect) {
+            WinHttpCloseHandle(hSession);
+            continue;
+        }
+
+        DWORD flags = (uc.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
+        HINTERNET hReq = WinHttpOpenRequest(hConnect, L"GET", pathBuf, NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
+        if (!hReq) {
+            WinHttpCloseHandle(hConnect);
+            WinHttpCloseHandle(hSession);
+            continue;
+        }
+
+        DWORD redir = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+        WinHttpSetOption(hReq, WINHTTP_OPTION_REDIRECT_POLICY, &redir, sizeof(redir));
+
+        wchar_t partPath[MAX_PATH + 16];
+        _snwprintf(partPath, MAX_PATH + 15, L"%ls.part", destPath);
+        partPath[MAX_PATH + 15] = L'\0';
+        DeleteFileW(partPath);
+
+        if (WinHttpSendRequest(hReq, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+            WinHttpReceiveResponse(hReq, NULL)) {
+            DWORD statusCode = 0, scSize = sizeof(statusCode);
+            WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, NULL, &statusCode, &scSize, NULL);
+            if (statusCode >= 200 && statusCode < 300) {
+                HANDLE hFile = CreateFileW(partPath, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+                if (hFile != INVALID_HANDLE_VALUE) {
+                    const DWORD bufSize = 131072;
+                    BYTE *buf = (BYTE*)malloc(bufSize);
+                    if (buf) {
+                        DWORD got = 0;
+                        LONGLONG total = 0;
+                        BOOL ioOk = TRUE;
+                        while ((!pCancelFlag || *pCancelFlag == 0) &&
+                               WinHttpReadData(hReq, buf, bufSize, &got) && got > 0) {
+                            DWORD written = 0;
+                            if (!WriteFile(hFile, buf, got, &written, NULL) || written != got) {
+                                ioOk = FALSE;
+                                break;
+                            }
+                            total += got;
+                        }
+                        free(buf);
+                        CloseHandle(hFile);
+                        if (ioOk && (!pCancelFlag || *pCancelFlag == 0) && total > 500000 && Updater_HasValidPeHeader(partPath)) {
+                            ok = MoveFileExW(partPath, destPath, MOVEFILE_REPLACE_EXISTING);
+                        }
+                    } else {
+                        CloseHandle(hFile);
+                    }
+                }
+            }
+        }
+        if (!ok) DeleteFileW(partPath);
+
+        WinHttpCloseHandle(hReq);
+        WinHttpCloseHandle(hConnect);
+        WinHttpCloseHandle(hSession);
+    }
+    return ok;
+}
+
+static BOOL ResolveYtDlpCommandEx(wchar_t *outCmd, int maxLen, BOOL allowAutoDownload, volatile LONG *pCancelFlag) {
+    if (!outCmd || maxLen <= 0) return FALSE;
+    outCmd[0] = L'\0';
+
+    // 1. Aurns.exe yanindaki yt-dlp.exe
+    wchar_t localExe[MAX_PATH] = {0};
+    if (GetModuleFileNameW(NULL, localExe, MAX_PATH - 1) > 0) {
+        PathRemoveFileSpecW(localExe);
+        PathAppendW(localExe, L"yt-dlp.exe");
+        if (FileExistsNonDirW(localExe)) {
+            _snwprintf(outCmd, maxLen - 1, L"\"%ls\"", localExe);
+            outCmd[maxLen - 1] = L'\0';
+            return TRUE;
+        }
+    }
+
+    // 2. %LOCALAPPDATA%\Aurns\yt-dlp.exe
+    wchar_t appDataDir[MAX_PATH] = {0};
+    wchar_t cachedYtExe[MAX_PATH] = {0};
+    if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA, NULL, SHGFP_TYPE_CURRENT, appDataDir)) && appDataDir[0]) {
+        PathAppendW(appDataDir, L"Aurns");
+        SHCreateDirectoryExW(NULL, appDataDir, NULL);
+        _snwprintf(cachedYtExe, MAX_PATH - 1, L"%ls\\yt-dlp.exe", appDataDir);
+        cachedYtExe[MAX_PATH - 1] = L'\0';
+        if (FileExistsNonDirW(cachedYtExe)) {
+            _snwprintf(outCmd, maxLen - 1, L"\"%ls\"", cachedYtExe);
+            outCmd[maxLen - 1] = L'\0';
+            return TRUE;
+        }
+    }
+
+    // 3. Sistem PATH uzerinde var mi?
+    wchar_t pathExe[MAX_PATH] = {0};
+    if (SearchPathW(NULL, L"yt-dlp.exe", NULL, MAX_PATH - 1, pathExe, NULL) > 0 && FileExistsNonDirW(pathExe)) {
+        _snwprintf(outCmd, maxLen - 1, L"\"%ls\"", pathExe);
+        outCmd[maxLen - 1] = L'\0';
+        return TRUE;
+    }
+
+    // 4. Yalnizca yedek akista gerekirse resmi yt-dlp.exe surumunu otomatik indir
+    if (allowAutoDownload && cachedYtExe[0]) {
+        if (DownloadBinaryWinHttpWithRedirect(
+                L"https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe",
+                cachedYtExe,
+                pCancelFlag)) {
+            _snwprintf(outCmd, maxLen - 1, L"\"%ls\"", cachedYtExe);
+            outCmd[maxLen - 1] = L'\0';
+            return TRUE;
+        }
+    }
+
+    return FALSE;
+}
+
+static BOOL BuildSafeTrackDestPath(const wchar_t *destFolder,
+                                   const wchar_t *rawTitle,
+                                   const wchar_t *id,
+                                   const wchar_t *ext,
+                                   wchar_t *outPath,
+                                   int maxLen) {
+    if (!destFolder || !destFolder[0] || !id || !id[0] || !ext || !ext[0] || !outPath || maxLen < MAX_PATH) {
+        return FALSE;
+    }
+    wchar_t cleanTitle[256];
+    DlSpeed_SanitizeFilenameW((rawTitle && rawTitle[0]) ? rawTitle : id, cleanTitle, 256);
+
+    size_t folderLen = wcslen(destFolder);
+    size_t suffixLen = 4 + wcslen(id) + 2 + wcslen(ext) + 8;
+    if (folderLen + suffixLen + 10 >= (size_t)maxLen) return FALSE;
+
+    size_t maxTitleLen = (size_t)maxLen - folderLen - suffixLen - 1;
+    if (wcslen(cleanTitle) > maxTitleLen) {
+        cleanTitle[maxTitleLen] = L'\0';
+    }
+    _snwprintf(outPath, maxLen - 1, L"%ls\\%ls [%ls].%ls", destFolder, cleanTitle, id, ext);
+    outPath[maxLen - 1] = L'\0';
+    return TRUE;
+}
+
+static BOOL ResolveDirectAudioMeta(const wchar_t *ytExe,
+                                   const wchar_t *targetSpec,
+                                   volatile LONG *pCancelFlag,
+                                   DlResolvedMedia *outMedia) {
+    if (!ytExe || !targetSpec || !outMedia) return FALSE;
+    memset(outMedia, 0, sizeof(*outMedia));
 
     wchar_t cmdLine[2048];
     _snwprintf(cmdLine, 2047,
-               L"yt-dlp.exe --progress --newline --no-warnings --concurrent-fragments 4 --buffer-size 16M -f \"ba[ext=m4a]/ba\" --no-playlist -o \"%s\\%%(title)s [%%(id)s].%%(ext)s\" \"%s\"",
-               destFolder, targetSpec);
+               L"%s --encoding utf-8 --no-warnings --no-playlist -f \"ba[ext=m4a]/ba\" --print \"%%(id)s\t%%(ext)s\t%%(protocol)s\t%%(filesize)s\t%%(url)s\t%%(title)s\" \"%s\"",
+               ytExe, targetSpec);
+    cmdLine[2047] = L'\0';
+
+    HANDLE hRead = NULL, hWrite = NULL;
+    SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, TRUE };
+    if (!CreatePipe(&hRead, &hWrite, &sa, 0)) {
+        return FALSE;
+    }
+    SetHandleInformation(hRead, HANDLE_FLAG_INHERIT, 0);
+
+    STARTUPINFOW si;
+    memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW | STARTF_USESTDHANDLES;
+    si.wShowWindow = SW_HIDE;
+    si.hStdOutput = hWrite;
+    si.hStdError  = NULL;
+
+    PROCESS_INFORMATION pi = {0};
+    if (!CreateProcessW(NULL, cmdLine, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+        CloseHandle(hRead);
+        CloseHandle(hWrite);
+        return FALSE;
+    }
+    CloseHandle(hWrite);
+
+    char *lineBuf = (char*)malloc(16384);
+    int linePos = 0;
+    BOOL found = FALSE;
+    if (lineBuf) {
+        char buf[2048];
+        DWORD bytesRead = 0;
+        while (ReadFile(hRead, buf, sizeof(buf), &bytesRead, NULL) && bytesRead > 0) {
+            if (pCancelFlag && *pCancelFlag != 0) {
+                TerminateProcess(pi.hProcess, 1);
+                break;
+            }
+            for (DWORD i = 0; i < bytesRead; i++) {
+                char ch = buf[i];
+                if (ch == '\n' || ch == '\r') {
+                    if (linePos > 0) {
+                        lineBuf[linePos] = '\0';
+                        if (!found && DlSpeed_ParseYtDlpPrintLine(lineBuf, outMedia)) {
+                            found = TRUE;
+                        }
+                        linePos = 0;
+                    }
+                } else if (linePos < 16383) {
+                    lineBuf[linePos++] = ch;
+                }
+            }
+        }
+        if (!found && linePos > 0) {
+            lineBuf[linePos] = '\0';
+            if (DlSpeed_ParseYtDlpPrintLine(lineBuf, outMedia)) {
+                found = TRUE;
+            }
+        }
+        free(lineBuf);
+    }
+
+    CloseHandle(hRead);
+    WaitForSingleObject(pi.hProcess, 10000);
+    DWORD exitCode = 1;
+    GetExitCodeProcess(pi.hProcess, &exitCode);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+
+    if (pCancelFlag && *pCancelFlag != 0) return FALSE;
+    return (found && exitCode == 0);
+}
+
+static BOOL RunYtDlpDirectFallback(const wchar_t *ytExe,
+                                   const wchar_t *targetSpec,
+                                   const wchar_t *destFolder,
+                                   volatile LONG *pCancelFlag,
+                                   YtDlpProgressFn onProgress,
+                                   void *userData) {
+    wchar_t cmdLine[2048];
+    _snwprintf(cmdLine, 2047,
+               L"%s --progress --newline --no-warnings --no-part --force-overwrites --retries 3 --fragment-retries 3 --concurrent-fragments 8 --http-chunk-size 4M --buffer-size 16M -f \"ba[ext=m4a]/ba\" --no-playlist -o \"%s\\%%(title)s [%%(id)s].%%(ext)s\" \"%s\"",
+               ytExe, destFolder, targetSpec);
     cmdLine[2047] = L'\0';
 
     HANDLE hRead = NULL, hWrite = NULL;
@@ -154,17 +367,35 @@ BOOL Search_RunYtDlpDownload(const wchar_t *targetSpec,
     }
     CloseHandle(hWrite);
 
-    if (onProgress) onProgress(3, userData);
-
     char buffer[1024];
     char lineBuf[512];
     int linePos = 0;
     int bestPct = 3;
     DWORD bytesRead = 0;
+    ULONGLONG startMs = GetTickCount64();
 
-    while (ReadFile(hRead, buffer, sizeof(buffer) - 1, &bytesRead, NULL) && bytesRead > 0) {
+    for (;;) {
         if (pCancelFlag && *pCancelFlag != 0) {
             TerminateProcess(pi.hProcess, 1);
+            break;
+        }
+        DWORD avail = 0;
+        if (!PeekNamedPipe(hRead, NULL, 0, NULL, &avail, NULL)) {
+            break;
+        }
+        if (avail == 0) {
+            DWORD w = WaitForSingleObject(pi.hProcess, 150);
+            if (w == WAIT_OBJECT_0) {
+                if (!PeekNamedPipe(hRead, NULL, 0, NULL, &avail, NULL) || avail == 0) break;
+            } else if (GetTickCount64() - startMs > 45000ULL) {
+                TerminateProcess(pi.hProcess, 1);
+                break;
+            } else {
+                continue;
+            }
+        }
+        DWORD toRead = (avail < sizeof(buffer) - 1) ? avail : (DWORD)(sizeof(buffer) - 1);
+        if (!ReadFile(hRead, buffer, toRead, &bytesRead, NULL) || bytesRead == 0) {
             break;
         }
         for (DWORD i = 0; i < bytesRead; i++) {
@@ -189,7 +420,7 @@ BOOL Search_RunYtDlpDownload(const wchar_t *targetSpec,
     }
 
     CloseHandle(hRead);
-    WaitForSingleObject(pi.hProcess, 15000);
+    WaitForSingleObject(pi.hProcess, 5000);
     DWORD exitCode = 1;
     GetExitCodeProcess(pi.hProcess, &exitCode);
     CloseHandle(pi.hProcess);
@@ -203,1059 +434,950 @@ BOOL Search_RunYtDlpDownload(const wchar_t *targetSpec,
     return success;
 }
 
-static void FreeSearchResults(void) {
-    if (g_results) {
-        for (int i = 0; i < g_resultCount; i++) {
-            if (g_results[i].pThumb) {
-                g_results[i].pThumb->lpVtbl->Release(g_results[i].pThumb);
-                g_results[i].pThumb = NULL;
+static BOOL TryDirectInnertubeDownload(const wchar_t *targetSpec,
+                                       const wchar_t *destFolder,
+                                       volatile LONG *pCancelFlag,
+                                       DlControl *ctrl,
+                                       YtDlpProgressFn onProgress,
+                                       void *userData) {
+    if (!targetSpec || !targetSpec[0] || !destFolder || !destFolder[0]) return FALSE;
+    volatile LONG *effCancel = pCancelFlag ? pCancelFlag : (ctrl ? &ctrl->stopFlag : NULL);
+    if (effCancel && *effCancel != 0) return FALSE;
+
+    wchar_t videoId[64] = {0};
+    wchar_t fallbackTitle[256] = {0};
+
+    if (!Innertube_ExtractVideoIdW(targetSpec, videoId, 64)) {
+        const wchar_t *searchText = targetSpec;
+        if (_wcsnicmp(targetSpec, L"ytsearch1:", 10) == 0) {
+            searchText = targetSpec + 10;
+        } else if (wcsstr(targetSpec, L"://") != NULL) {
+            return FALSE;
+        }
+        while (*searchText == L' ' || *searchText == L'\t') searchText++;
+        if (!searchText[0]) return FALSE;
+
+        InnertubeSearchItem firstHit;
+        if (Innertube_Search(searchText, &firstHit, 1, effCancel) <= 0 || !firstHit.id[0]) {
+            return FALSE;
+        }
+        wcsncpy(videoId, firstHit.id, 63);
+        videoId[63] = L'\0';
+        wcsncpy(fallbackTitle, firstHit.title, 255);
+        fallbackTitle[255] = L'\0';
+    }
+
+    if (effCancel && *effCancel != 0) return FALSE;
+
+    InnertubeStreamInfo *stream = (InnertubeStreamInfo*)calloc(1, sizeof(InnertubeStreamInfo));
+    if (!stream) return FALSE;
+
+    BOOL ok = FALSE;
+    for (int resolveAttempt = 0; resolveAttempt < 2 && !ok; resolveAttempt++) {
+        if (effCancel && *effCancel != 0) break;
+        if (resolveAttempt > 0) {
+            Innertube_InvalidateCachedStream(videoId);
+        }
+        memset(stream, 0, sizeof(*stream));
+        if (!Innertube_ResolveAudioStream(videoId, stream, effCancel)) {
+            break;
+        }
+        BOOL isManifest = (wcsstr(stream->url, L"manifest.googlevideo.com") != NULL ||
+                           wcsstr(stream->url, L".m3u8") != NULL);
+        if (!isManifest && stream->url[0]) {
+            const wchar_t *useTitle = stream->title[0] ? stream->title : fallbackTitle;
+            const wchar_t *useExt = stream->ext[0] ? stream->ext : L"m4a";
+            wchar_t destPath[MAX_PATH];
+            if (BuildSafeTrackDestPath(destFolder, useTitle, videoId, useExt, destPath, MAX_PATH)) {
+                DlSpeedRequest dlReq;
+                memset(&dlReq, 0, sizeof(dlReq));
+                dlReq.url = stream->url;
+                dlReq.destPath = destPath;
+                dlReq.userAgent = stream->userAgent;
+                dlReq.knownTotalBytes = stream->contentLength;
+                dlReq.maxChannels = 8;
+
+                BOOL stepOk = ctrl
+                    ? DlSpeed_RunParallelHttpDownloadEx(&dlReq, ctrl, onProgress, userData)
+                    : DlSpeed_RunParallelHttpDownload(&dlReq, effCancel, onProgress, userData);
+
+                if (stepOk) {
+                    ok = TRUE;
+                } else if (!effCancel || *effCancel == 0) {
+                    dlReq.maxChannels = 1;
+                    stepOk = ctrl
+                        ? DlSpeed_RunParallelHttpDownloadEx(&dlReq, ctrl, onProgress, userData)
+                        : DlSpeed_RunParallelHttpDownload(&dlReq, effCancel, onProgress, userData);
+                    if (stepOk) {
+                        ok = TRUE;
+                    }
+                }
             }
         }
+    }
+
+    free(stream);
+    return ok;
+}
+
+static BOOL RunYtDlpDownloadInternal(const wchar_t *targetSpec,
+                                     const wchar_t *destFolder,
+                                     volatile LONG *pCancelFlag,
+                                     DlControl *ctrl,
+                                     YtDlpProgressFn onProgress,
+                                     void *userData) {
+    if (!targetSpec || !targetSpec[0] || !destFolder || !destFolder[0]) return FALSE;
+    volatile LONG *effCancel = pCancelFlag ? pCancelFlag : (ctrl ? &ctrl->stopFlag : NULL);
+    if (effCancel && *effCancel != 0) return FALSE;
+
+    SHCreateDirectoryExW(NULL, destFolder, NULL);
+    if (onProgress) onProgress(2, userData);
+
+    // 1. Sifir dis dosya bagimlilikli yerel Innertube + 8 kanalli WinHTTP motoru
+    if (TryDirectInnertubeDownload(targetSpec, destFolder, pCancelFlag, ctrl, onProgress, userData)) {
+        return TRUE;
+    }
+    if (effCancel && *effCancel != 0) return FALSE;
+
+    // 2. Yedek Cozucu: Varsa mevcut yt-dlp.exe'yi kullan, yoksa otomatik indirip calistir
+    wchar_t ytExe[MAX_PATH + 8];
+    if (!ResolveYtDlpCommandEx(ytExe, MAX_PATH + 8, TRUE, effCancel)) {
+        return FALSE;
+    }
+
+    DlResolvedMedia *media = (DlResolvedMedia*)malloc(sizeof(DlResolvedMedia));
+    if (media) {
+        if (ResolveDirectAudioMeta(ytExe, targetSpec, effCancel, media)) {
+            BOOL isDirectHttp = (_wcsicmp(media->protocol, L"https") == 0 || _wcsicmp(media->protocol, L"http") == 0);
+            BOOL isManifest = (wcsstr(media->url, L"manifest.googlevideo.com") != NULL ||
+                               wcsstr(media->url, L".m3u8") != NULL);
+            if (isDirectHttp && !isManifest) {
+                wchar_t destPath[MAX_PATH];
+                if (BuildSafeTrackDestPath(destFolder, media->title, media->id, media->ext, destPath, MAX_PATH)) {
+                    DlSpeedRequest dlReq;
+                    memset(&dlReq, 0, sizeof(dlReq));
+                    dlReq.url = media->url;
+                    dlReq.destPath = destPath;
+                    dlReq.knownTotalBytes = media->fileSize;
+                    dlReq.maxChannels = 8;
+
+                    BOOL stepOk = ctrl
+                        ? DlSpeed_RunParallelHttpDownloadEx(&dlReq, ctrl, onProgress, userData)
+                        : DlSpeed_RunParallelHttpDownload(&dlReq, effCancel, onProgress, userData);
+                    if (stepOk) {
+                        free(media);
+                        return TRUE;
+                    }
+                }
+            }
+        }
+        free(media);
+    }
+
+    if (effCancel && *effCancel != 0) return FALSE;
+    if (onProgress) onProgress(4, userData);
+
+    return RunYtDlpDirectFallback(ytExe, targetSpec, destFolder, effCancel, onProgress, userData);
+}
+
+BOOL Search_RunYtDlpDownload(const wchar_t *targetSpec,
+                             const wchar_t *destFolder,
+                             volatile LONG *pCancelFlag,
+                             YtDlpProgressFn onProgress,
+                             void *userData) {
+    return RunYtDlpDownloadInternal(targetSpec, destFolder, pCancelFlag, NULL, onProgress, userData);
+}
+
+BOOL Search_RunYtDlpDownloadEx(const wchar_t *targetSpec,
+                               const wchar_t *destFolder,
+                               DlControl *ctrl,
+                               YtDlpProgressFn onProgress,
+                               void *userData) {
+    if (ctrl && (DlControl_GetState(ctrl) == DL_STATE_IDLE || DlControl_GetState(ctrl) == DL_STATE_CANCELLED)) {
+        DlControl_Begin(ctrl);
+    }
+    return RunYtDlpDownloadInternal(targetSpec, destFolder, NULL, ctrl, onProgress, userData);
+}
+
+// =============================================================================
+// ANA PENCERE İCİ GÖMÜLÜ YOUTUBE ARAMA + HAFİF KAPAK ÖNBELLEK MOTORU
+// =============================================================================
+
+static void FreeResultsLocked(void) {
+    for (int i = 0; i < SEARCH_MAX_RESULTS; i++) {
+        if (g_results[i].thumbBytes) {
+            free(g_results[i].thumbBytes);
+            g_results[i].thumbBytes = NULL;
+        }
+        g_results[i].thumbSize = 0;
+        g_results[i].thumbState = 0;
     }
     g_resultCount = 0;
 }
 
-static DWORD WINAPI SearchThread(LPVOID param) {
-    wchar_t *query = (wchar_t*)param;
-    g_resultCount = 0;
+static BOOL FetchYouTubeThumbWithSession(HINTERNET hConnect, const wchar_t *ytId, BYTE **outBytes, DWORD *outSize) {
+    if (!hConnect || !ytId || !ytId[0] || !outBytes || !outSize) return FALSE;
+    *outBytes = NULL;
+    *outSize = 0;
 
-    wchar_t cmdLine[2048];
-    _snwprintf(cmdLine, 2047, L"yt-dlp.exe --encoding utf-8 --no-warnings --flat-playlist --print \"%%(id)s\t%%(title)s\t%%(duration)s\t%%(uploader)s\t%%(webpage_url)s\" \"ytsearch10:%s\"", query);
-    cmdLine[2047] = L'\0';
-    free(query);
+    static const wchar_t *variants[2] = { L"mqdefault", L"default" };
+    for (int v = 0; v < 2; v++) {
+        wchar_t path[160];
+        _snwprintf(path, 159, L"/vi/%ls/%ls.jpg", ytId, variants[v]);
+        path[159] = L'\0';
 
-    HANDLE hRead, hWrite;
-    SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, TRUE };
-    if (!CreatePipe(&hRead, &hWrite, &sa, 0)) {
-        g_isSearching = FALSE;
-        if (IsWindow(g_hDlg)) PostMessageW(g_hDlg, WM_APP_SEARCH_DONE, 0, 0);
-        return 0;
-    }
-    SetHandleInformation(hRead, HANDLE_FLAG_INHERIT, 0);
+        HINTERNET hReq = WinHttpOpenRequest(hConnect, L"GET", path, NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+        if (!hReq) continue;
 
-    STARTUPINFOW si;
-    memset(&si, 0, sizeof(si));
-    si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESHOWWINDOW | STARTF_USESTDHANDLES;
-    si.wShowWindow = SW_HIDE;
-    si.hStdOutput = hWrite;
-    si.hStdError = NULL;
-
-    PROCESS_INFORMATION pi = {0};
-    if (CreateProcessW(NULL, cmdLine, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
-        CloseHandle(hWrite);
-
-        char buffer[4096];
-        DWORD bytesRead;
-        char lineBuf[2048] = {0};
-        int linePos = 0;
-
-        while (ReadFile(hRead, buffer, sizeof(buffer) - 1, &bytesRead, NULL) && bytesRead > 0) {
-            for (DWORD i = 0; i < bytesRead; i++) {
-                char ch = buffer[i];
-                if (ch == '\n' || ch == '\r') {
-                    if (linePos > 0) {
-                        lineBuf[linePos] = '\0';
-                        char *tab1 = strchr(lineBuf, '\t');
-                        if (tab1 && g_results && g_resultCount < MAX_SEARCH_RESULTS) {
-                            *tab1 = '\0';
-                            char *tab2 = strchr(tab1 + 1, '\t');
-                            if (tab2) {
-                                *tab2 = '\0';
-                                char *tab3 = strchr(tab2 + 1, '\t');
-                                if (tab3) {
-                                    *tab3 = '\0';
-                                    char *tab4 = strchr(tab3 + 1, '\t');
-                                    if (tab4) *tab4 = '\0';
-
-                                    SearchItem *item = &g_results[g_resultCount];
-                                    memset(item, 0, sizeof(SearchItem));
-                                    MultiByteToWideChar(CP_UTF8, 0, lineBuf, -1, item->id, 63);
-                                    MultiByteToWideChar(CP_UTF8, 0, tab1 + 1, -1, item->rawTitle, 255);
-                                    item->duration = (int)atof(tab2 + 1);
-                                    MultiByteToWideChar(CP_UTF8, 0, tab3 + 1, -1, item->uploader, 127);
-                                    if (tab4) {
-                                        MultiByteToWideChar(CP_UTF8, 0, tab4 + 1, -1, item->url, 511);
-                                    } else {
-                                        _snwprintf(item->url, 511, L"https://www.youtube.com/watch?v=%s", item->id);
-                                    }
-                                    wcscpy(item->source, L"YouTube");
-
-                                    Playlist_CleanTitle(item->rawTitle, item->cleanTitle, 256);
-                                    if (!item->cleanTitle[0]) {
-                                        wcsncpy(item->cleanTitle, item->rawTitle, 255);
-                                    }
-
-                                    g_resultCount++;
-                                }
-                            }
+        BOOL ok = FALSE;
+        if (WinHttpSendRequest(hReq, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+            WinHttpReceiveResponse(hReq, NULL)) {
+            DWORD status = 0, scLen = sizeof(status);
+            WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, NULL, &status, &scLen, NULL);
+            if (status >= 200 && status < 300) {
+                DWORD cap = 65536;
+                DWORD total = 0;
+                BYTE *buf = (BYTE*)malloc(cap);
+                if (buf) {
+                    BYTE chunk[8192];
+                    DWORD got = 0;
+                    while (WinHttpReadData(hReq, chunk, sizeof(chunk), &got) && got > 0) {
+                        if (total + got > 262144) { total = 0; break; } // kapak max 256 KB
+                        if (total + got > cap) {
+                            DWORD newCap = cap * 2;
+                            BYTE *nb = (BYTE*)realloc(buf, newCap);
+                            if (!nb) { total = 0; break; }
+                            buf = nb;
+                            cap = newCap;
                         }
-                        linePos = 0;
+                        memcpy(buf + total, chunk, got);
+                        total += got;
                     }
-                } else if (linePos < (int)sizeof(lineBuf) - 1) {
-                    lineBuf[linePos++] = ch;
+                    if (total > 256) {
+                        *outBytes = buf;
+                        *outSize = total;
+                        ok = TRUE;
+                    } else {
+                        free(buf);
+                    }
                 }
             }
         }
-        CloseHandle(hRead);
-        CloseHandle(pi.hProcess);
-        CloseHandle(pi.hThread);
-    } else {
-        CloseHandle(hRead);
-        CloseHandle(hWrite);
+        WinHttpCloseHandle(hReq);
+        if (ok) return TRUE;
     }
+    return FALSE;
+}
 
-    g_isSearching = FALSE;
-    if (IsWindow(g_hDlg)) {
-        PostMessageW(g_hDlg, WM_APP_SEARCH_DONE, 0, 0);
+typedef struct {
+    LONG gen;
+    int  count;
+    wchar_t ids[12][64];
+} ThumbBatchParam;
+
+static DWORD WINAPI ThumbBatchThread(LPVOID param) {
+    ThumbBatchParam *tp = (ThumbBatchParam*)param;
+    if (!tp) return 0;
+
+    HINTERNET hSession = WinHttpOpen(L"Aurns/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!hSession) {
+        hSession = WinHttpOpen(L"Aurns/1.0", WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     }
+    if (hSession) {
+        WinHttpSetTimeouts(hSession, 4000, 4000, 6000, 8000);
+        HINTERNET hConnect = WinHttpConnect(hSession, L"i.ytimg.com", INTERNET_DEFAULT_HTTPS_PORT, 0);
+        if (hConnect) {
+            for (int i = 0; i < tp->count; i++) {
+                if (InterlockedCompareExchange(&g_searchGen, 0, 0) != tp->gen) break;
+                BYTE *bytes = NULL;
+                DWORD size = 0;
+                if (FetchYouTubeThumbWithSession(hConnect, tp->ids[i], &bytes, &size)) {
+                    if (InterlockedCompareExchange(&g_searchGen, 0, 0) != tp->gen || !g_searchCsReady) {
+                        free(bytes);
+                        break;
+                    }
+                    EnterCriticalSection(&g_searchCs);
+                    BOOL stored = FALSE;
+                    if (i < g_resultCount && wcscmp(g_results[i].id, tp->ids[i]) == 0) {
+                        if (g_results[i].thumbBytes) free(g_results[i].thumbBytes);
+                        g_results[i].thumbBytes = bytes;
+                        g_results[i].thumbSize  = size;
+                        g_results[i].thumbState = 2;
+                        stored = TRUE;
+                    }
+                    LeaveCriticalSection(&g_searchCs);
+                    if (!stored) {
+                        free(bytes);
+                    } else if (g_hNotifyWnd && IsWindow(g_hNotifyWnd)) {
+                        PostMessageW(g_hNotifyWnd, WM_APP_SEARCH_THUMB_READY, (WPARAM)i, (LPARAM)tp->gen);
+                    }
+                }
+            }
+            WinHttpCloseHandle(hConnect);
+        }
+        WinHttpCloseHandle(hSession);
+    }
+    free(tp);
     return 0;
 }
 
 typedef struct {
-    int itemIndex;
-    LONG searchGen;
-    wchar_t id[64];
-} SingleThumbTask;
+    LONG gen;
+    wchar_t query[256];
+} EmbeddedSearchTask;
 
-static DWORD WINAPI SingleThumbThread(LPVOID param) {
-    SingleThumbTask *task = (SingleThumbTask*)param;
-    OleInitialize(NULL);
+static DWORD WINAPI EmbeddedSearchThread(LPVOID param) {
+    EmbeddedSearchTask *task = (EmbeddedSearchTask*)param;
+    if (!task) return 0;
 
-    wchar_t thumbUrl[256];
-    _snwprintf(thumbUrl, 255, L"https://i.ytimg.com/vi/%s/mqdefault.jpg", task->id);
-    thumbUrl[255] = L'\0';
-
-    IPicture *pPic = NULL;
-    HRESULT hr = OleLoadPicturePath(thumbUrl, NULL, 0, 0, &IID_IPicture, (void**)&pPic);
-    if (FAILED(hr) || !pPic) {
-        _snwprintf(thumbUrl, 255, L"https://i.ytimg.com/vi/%s/default.jpg", task->id);
-        thumbUrl[255] = L'\0';
-        hr = OleLoadPicturePath(thumbUrl, NULL, 0, 0, &IID_IPicture, (void**)&pPic);
+    volatile LONG *pCancel = &g_searchCancelSlots[task->gen & 15];
+    InnertubeSearchItem *itItems = (InnertubeSearchItem*)calloc(SEARCH_MAX_RESULTS, sizeof(InnertubeSearchItem));
+    int count = 0;
+    if (itItems && *pCancel == 0) {
+        count = Innertube_Search(task->query, itItems, SEARCH_MAX_RESULTS, pCancel);
     }
 
-    if (SUCCEEDED(hr) && pPic) {
-        if (g_results && IsWindow(g_hDlg) && task->searchGen == g_searchGen &&
-            task->itemIndex < g_resultCount && wcscmp(g_results[task->itemIndex].id, task->id) == 0) {
-            g_results[task->itemIndex].pThumb = pPic;
-            PostMessageW(g_hDlg, WM_APP_THUMB_READY, (WPARAM)task->itemIndex, 0);
-        } else {
-            pPic->lpVtbl->Release(pPic);
+    if (*pCancel == 0 && InterlockedCompareExchange(&g_searchGen, 0, 0) == task->gen && g_searchCsReady) {
+        ThumbBatchParam *tp = (ThumbBatchParam*)calloc(1, sizeof(ThumbBatchParam));
+
+        EnterCriticalSection(&g_searchCs);
+        FreeResultsLocked();
+        if (itItems && count > 0) {
+            for (int i = 0; i < count && g_resultCount < SEARCH_MAX_RESULTS; i++) {
+                SearchEngineItem *dst = &g_results[g_resultCount];
+                memset(dst, 0, sizeof(*dst));
+                wcsncpy(dst->id, itItems[i].id, 63);
+                wcsncpy(dst->rawTitle, itItems[i].title, 255);
+                wcsncpy(dst->uploader, itItems[i].uploader, 127);
+                wcsncpy(dst->url, itItems[i].url, 511);
+                dst->duration = itItems[i].duration;
+                Playlist_CleanTitle(dst->rawTitle, dst->cleanTitle, 256);
+                if (!dst->cleanTitle[0]) wcsncpy(dst->cleanTitle, dst->rawTitle, 255);
+
+                if (tp && tp->count < 12 && dst->id[0]) {
+                    dst->thumbState = 1;
+                    wcsncpy(tp->ids[tp->count], dst->id, 63);
+                    tp->count++;
+                }
+                g_resultCount++;
+            }
+        }
+        int finalCount = g_resultCount;
+        LeaveCriticalSection(&g_searchCs);
+
+        if (InterlockedCompareExchange(&g_searchGen, 0, 0) == task->gen) {
+            InterlockedExchange(&g_isSearching, 0);
+        }
+        if (g_hNotifyWnd && IsWindow(g_hNotifyWnd)) {
+            PostMessageW(g_hNotifyWnd, WM_APP_SEARCH_DONE, (WPARAM)task->gen, (LPARAM)finalCount);
+        }
+        if (tp && tp->count > 0) {
+            tp->gen = task->gen;
+            HANDLE hT = CreateThread(NULL, 0, ThumbBatchThread, tp, 0, NULL);
+            if (hT) CloseHandle(hT);
+            else free(tp);
+        } else if (tp) {
+            free(tp);
+        }
+    } else if (InterlockedCompareExchange(&g_searchGen, 0, 0) == task->gen) {
+        InterlockedExchange(&g_isSearching, 0);
+        if (g_hNotifyWnd && IsWindow(g_hNotifyWnd)) {
+            PostMessageW(g_hNotifyWnd, WM_APP_SEARCH_DONE, (WPARAM)task->gen, 0);
         }
     }
 
+    if (itItems) free(itItems);
     free(task);
-    OleUninitialize();
     return 0;
 }
 
-typedef struct {
-    wchar_t url[512];
-    wchar_t folder[MAX_PATH];
-} DownloadParam;
-
-static void OnDialogDownloadProgress(int pct, void *userData) {
+static void OnEmbeddedDownloadProgress(int pct, void *userData) {
     (void)userData;
-    g_downloadPct = pct;
-    if (IsWindow(g_hDlg)) {
-        PostMessageW(g_hDlg, WM_APP_DOWN_PROGRESS, (WPARAM)pct, 0);
-    }
-    if (IsWindow(g_hParent)) {
-        PostMessageW(g_hParent, WM_APP_SINGLE_DL_PROGRESS, (WPARAM)pct, 0);
+    InterlockedExchange(&g_downloadPct, pct);
+    if (g_hNotifyWnd && IsWindow(g_hNotifyWnd)) {
+        PostMessageW(g_hNotifyWnd, WM_APP_SINGLE_DL_PROGRESS, (WPARAM)pct, 0);
     }
 }
 
-static DWORD WINAPI DownloadThread(LPVOID param) {
-    DownloadParam *dp = (DownloadParam*)param;
-    BOOL success = Search_RunYtDlpDownload(dp->url, dp->folder, NULL, OnDialogDownloadProgress, NULL);
-    free(dp);
-
-    g_isDownloading = FALSE;
-    if (!success && IsWindow(g_hParent)) {
-        PostMessageW(g_hParent, WM_APP_SINGLE_DL_PROGRESS, (WPARAM)-1, 0);
+static int FindResultIndexByIdLocked(const wchar_t *id) {
+    if (!id || !id[0]) return -1;
+    for (int i = 0; i < g_resultCount; i++) {
+        if (wcscmp(g_results[i].id, id) == 0) return i;
     }
-    if (IsWindow(g_hDlg)) {
-        PostMessageW(g_hDlg, WM_APP_DOWN_DONE, (WPARAM)success, 0);
-    } else if (success && IsWindow(g_hParent)) {
-        PostMessageW(g_hParent, WM_APP_FILE_DOWNLOADED, 0, 0);
+    return -1;
+}
+
+static DWORD WINAPI EmbeddedDownloadThread(LPVOID param) {
+    (void)param;
+    for (;;) {
+        if (!g_searchCsReady) break;
+
+        SearchDlQueueItem cur;
+        wchar_t nextPrefetchId[64] = {0};
+
+        EnterCriticalSection(&g_searchCs);
+        DlState st = DlControl_GetState(&g_dlCtrl);
+        if (st == DL_STATE_PAUSED) {
+            InterlockedExchange(&g_isDownloading, 0);
+            LeaveCriticalSection(&g_searchCs);
+            break;
+        }
+        if (st == DL_STATE_CANCELLED || InterlockedCompareExchange(&g_dlCancelAll, 0, 0) != 0) {
+            g_dlQueueCount = 0;
+            g_hasActiveItem = FALSE;
+            g_activeDlId[0] = L'\0';
+            g_activeDlTitle[0] = L'\0';
+            InterlockedExchange(&g_downloadingIdx, -1);
+            InterlockedExchange(&g_downloadPct, -1);
+            InterlockedExchange(&g_isDownloading, 0);
+            LeaveCriticalSection(&g_searchCs);
+            break;
+        }
+        if (!g_hasActiveItem) {
+            if (g_dlQueueCount <= 0) {
+                g_activeDlId[0] = L'\0';
+                g_activeDlTitle[0] = L'\0';
+                InterlockedExchange(&g_downloadingIdx, -1);
+                InterlockedExchange(&g_downloadPct, -1);
+                InterlockedExchange(&g_isDownloading, 0);
+                DlControl_Complete(&g_dlCtrl);
+                LeaveCriticalSection(&g_searchCs);
+                break;
+            }
+            g_activeItem = g_dlQueue[0];
+            if (g_dlQueueCount > 1) {
+                memmove(&g_dlQueue[0], &g_dlQueue[1], (size_t)(g_dlQueueCount - 1) * sizeof(SearchDlQueueItem));
+            }
+            g_dlQueueCount--;
+            g_hasActiveItem = TRUE;
+        }
+        cur = g_activeItem;
+        if (g_dlQueueCount > 0 && g_dlQueue[0].id[0]) {
+            wcsncpy(nextPrefetchId, g_dlQueue[0].id, 63);
+            nextPrefetchId[63] = L'\0';
+        }
+        wcsncpy(g_activeDlId, cur.id, 63);
+        g_activeDlId[63] = L'\0';
+        wcsncpy(g_activeDlTitle, cur.title, 255);
+        g_activeDlTitle[255] = L'\0';
+        InterlockedExchange(&g_downloadingIdx, FindResultIndexByIdLocked(cur.id));
+        if (InterlockedCompareExchange(&g_downloadPct, 0, 0) < 1) {
+            InterlockedExchange(&g_downloadPct, 1);
+        }
+        SearchDownloadHookFn hookFn = g_dlTestHook;
+        LeaveCriticalSection(&g_searchCs);
+
+        if (nextPrefetchId[0] && !hookFn) {
+            Innertube_PrefetchAsync(nextPrefetchId);
+        }
+
+        if (g_hNotifyWnd && IsWindow(g_hNotifyWnd)) {
+            int p = (int)InterlockedCompareExchange(&g_downloadPct, 0, 0);
+            PostMessageW(g_hNotifyWnd, WM_APP_SINGLE_DL_PROGRESS, (WPARAM)(p > 0 ? p : 1), 0);
+        }
+
+        BOOL ok = hookFn
+            ? hookFn(cur.url, cur.folder, &g_dlCtrl, OnEmbeddedDownloadProgress, NULL)
+            : Search_RunYtDlpDownloadEx(cur.url, cur.folder, &g_dlCtrl, OnEmbeddedDownloadProgress, NULL);
+
+        if (!g_searchCsReady) break;
+
+        EnterCriticalSection(&g_searchCs);
+        DlState afterSt = DlControl_GetState(&g_dlCtrl);
+        if (afterSt == DL_STATE_PAUSED) {
+            InterlockedExchange(&g_isDownloading, 0);
+            LeaveCriticalSection(&g_searchCs);
+            break;
+        }
+        if (afterSt == DL_STATE_CANCELLED || InterlockedCompareExchange(&g_dlCancelAll, 0, 0) != 0) {
+            g_dlQueueCount = 0;
+            g_hasActiveItem = FALSE;
+            g_activeDlId[0] = L'\0';
+            g_activeDlTitle[0] = L'\0';
+            InterlockedExchange(&g_downloadingIdx, -1);
+            InterlockedExchange(&g_downloadPct, -1);
+            InterlockedExchange(&g_isDownloading, 0);
+            LeaveCriticalSection(&g_searchCs);
+            break;
+        }
+        g_hasActiveItem = FALSE;
+        if (ok && cur.id[0]) {
+            int idx = FindResultIndexByIdLocked(cur.id);
+            if (idx >= 0) g_results[idx].downloaded = TRUE;
+        }
+        LeaveCriticalSection(&g_searchCs);
+
+        if (g_hNotifyWnd && IsWindow(g_hNotifyWnd)) {
+            if (ok) {
+                PostMessageW(g_hNotifyWnd, WM_APP_FILE_DOWNLOADED, 0, 0);
+            } else {
+                PostMessageW(g_hNotifyWnd, WM_APP_SINGLE_DL_PROGRESS, (WPARAM)-1, 0);
+            }
+        }
     }
     return 0;
 }
 
-static void ChooseFolderDialog(HWND hWnd) {
-    BROWSEINFOW bi = { 0 };
-    bi.hwndOwner = hWnd;
-    bi.lpszTitle = L"Müziklerin İndirileceği Klasörü Seçin";
-    bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
-    PIDLIST_ABSOLUTE pidl = SHBrowseForFolderW(&bi);
-    if (pidl) {
-        wchar_t path[MAX_PATH];
-        if (SHGetPathFromIDListW(pidl, path)) {
-            wcsncpy(g_downloadFolder, path, MAX_PATH - 1);
-            g_downloadFolder[MAX_PATH - 1] = L'\0';
-            wchar_t lbl[MAX_PATH + 32];
-            _snwprintf(lbl, MAX_PATH + 31, L"Klasör: %s", g_downloadFolder);
-            lbl[MAX_PATH + 31] = L'\0';
-            SetWindowTextW(g_hLblFolder, lbl);
-        }
-        CoTaskMemFree(pidl);
+void SearchEngine_Init(HWND hNotifyWnd, const wchar_t *downloadFolder) {
+    g_hNotifyWnd = hNotifyWnd;
+    if (!g_searchCsReady) {
+        InitializeCriticalSection(&g_searchCs);
+        g_searchCsReady = TRUE;
+    }
+    if (!g_dlCtrl.csReady) {
+        DlControl_Init(&g_dlCtrl);
+    }
+    SearchEngine_SetDownloadFolder(downloadFolder);
+}
+
+void SearchEngine_Shutdown(void) {
+    InterlockedIncrement(&g_searchGen);
+    for (int i = 0; i < 16; i++) InterlockedExchange(&g_searchCancelSlots[i], 1);
+    SearchEngine_CancelDownloads();
+    DlControl_Destroy(&g_dlCtrl);
+    if (g_searchCsReady) {
+        EnterCriticalSection(&g_searchCs);
+        FreeResultsLocked();
+        g_dlTestHook = NULL;
+        LeaveCriticalSection(&g_searchCs);
+        DeleteCriticalSection(&g_searchCs);
+        g_searchCsReady = FALSE;
+    }
+    g_hNotifyWnd = NULL;
+}
+
+void SearchEngine_SetDownloadFolder(const wchar_t *folder) {
+    if (folder && folder[0] && GetFileAttributesW(folder) != INVALID_FILE_ATTRIBUTES) {
+        wcsncpy(g_downloadFolder, folder, MAX_PATH - 1);
+        g_downloadFolder[MAX_PATH - 1] = L'\0';
+        return;
+    }
+    wchar_t myMusic[MAX_PATH] = {0};
+    if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_MYMUSIC, NULL, SHGFP_TYPE_CURRENT, myMusic)) && myMusic[0]) {
+        _snwprintf(g_downloadFolder, MAX_PATH - 1, L"%ls\\Aurns", myMusic);
+        g_downloadFolder[MAX_PATH - 1] = L'\0';
+        SHCreateDirectoryExW(NULL, g_downloadFolder, NULL);
+    } else {
+        GetModuleFileNameW(NULL, g_downloadFolder, MAX_PATH - 1);
+        PathRemoveFileSpecW(g_downloadFolder);
+        PathAppendW(g_downloadFolder, L"Müzikler");
+        CreateDirectoryW(g_downloadFolder, NULL);
     }
 }
 
-static void DrawFastCard(HDC hdc, const RECT *rc, COLORREF bg, COLORREF border, int radius) {
-    HGDIOBJ oldBr = SelectObject(hdc, GetStockObject(DC_BRUSH));
-    HGDIOBJ oldPen = SelectObject(hdc, GetStockObject(DC_PEN));
-    SetDCBrushColor(hdc, bg);
-    SetDCPenColor(hdc, border);
-    RoundRect(hdc, rc->left, rc->top, rc->right, rc->bottom, radius, radius);
-    SelectObject(hdc, oldBr);
-    SelectObject(hdc, oldPen);
-}
-
-static void DrawNeonProgressBarGdi(HDC hdc, const RECT *rcTrack, int pct) {
-    int tw = rcTrack->right - rcTrack->left;
-    int th = rcTrack->bottom - rcTrack->top;
-    if (tw <= 0 || th <= 0) return;
-
-    DrawFastCard(hdc, rcTrack, RGB(24, 24, 24), COLOR_SEARCH_BORDER, th);
-    if (pct <= 0) return;
-    if (pct > 100) pct = 100;
-
-    int fillW = (tw * pct) / 100;
-    if (fillW < th && pct > 0) fillW = th;
-    if (fillW > tw) fillW = tw;
-
-    int saved = SaveDC(hdc);
-    HRGN hRgn = CreateRoundRectRgn(rcTrack->left, rcTrack->top, rcTrack->left + fillW + 1, rcTrack->bottom + 1, th, th);
-    SelectClipRgn(hdc, hRgn);
-
-    int halfW = tw / 2;
-    if (halfW < 1) halfW = 1;
-    TRIVERTEX v1[2] = {
-        { rcTrack->left,         rcTrack->top,    0xFF00, 0x9200, 0x5C00, 0xFF00 },
-        { rcTrack->left + halfW, rcTrack->bottom, 0xF000, 0x4400, 0xB800, 0xFF00 }
-    };
-    TRIVERTEX v2[2] = {
-        { rcTrack->left + halfW, rcTrack->top,    0xF000, 0x4400, 0xB800, 0xFF00 },
-        { rcTrack->right,        rcTrack->bottom, 0x8B00, 0x3500, 0xFF00, 0xFF00 }
-    };
-    GRADIENT_RECT gRect = { 0, 1 };
-    GdiGradientFill(hdc, v1, 2, &gRect, 1, GRADIENT_FILL_RECT_H);
-    GdiGradientFill(hdc, v2, 2, &gRect, 1, GRADIENT_FILL_RECT_H);
-
-    RestoreDC(hdc, saved);
-    DeleteObject(hRgn);
-}
-
-const wchar_t* Search_GetDownloadFolder(void) {
-    return g_downloadFolder;
-}
-
-static int GetSearchWindowDpi(HWND hWnd) {
-    typedef UINT(WINAPI *GetDpiForWindowProc)(HWND);
-    GetDpiForWindowProc pGetDpi = (GetDpiForWindowProc)GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow");
-    int dpi = pGetDpi ? (int)pGetDpi(hWnd) : 0;
-    if (dpi <= 0) {
-        HDC hdc = GetDC(hWnd);
-        if (hdc) {
-            dpi = GetDeviceCaps(hdc, LOGPIXELSY);
-            ReleaseDC(hWnd, hdc);
-        }
+LONG SearchEngine_StartSearch(const wchar_t *query) {
+    LONG gen = InterlockedIncrement(&g_searchGen);
+    for (int i = 0; i < 16; i++) {
+        if (i != (gen & 15)) InterlockedExchange(&g_searchCancelSlots[i], 1);
     }
-    if (dpi <= 0) dpi = 96;
-    return dpi;
-}
+    InterlockedExchange(&g_searchCancelSlots[gen & 15], 0);
 
-static void LayoutSearchControls(HWND hWnd) {
-    RECT rcClient;
-    GetClientRect(hWnd, &rcClient);
-    int clientW = rcClient.right - rcClient.left;
-    int clientH = rcClient.bottom - rcClient.top;
-    if (clientW <= 0 || clientH <= 0) return;
-
-    int dpi = GetSearchWindowDpi(hWnd);
-    int pad = MulDiv(16, dpi, 96);
-    int gap = MulDiv(14, dpi, 96);
-
-    int cardW = MulDiv(280, dpi, 96);
-    if (cardW > clientW / 2) cardW = clientW / 2;
-    if (cardW < MulDiv(240, dpi, 96)) cardW = MulDiv(240, dpi, 96);
-
-    int cardRight  = clientW - pad;
-    int cardLeft   = cardRight - cardW;
-    int cardBottom = clientH - pad;
-
-    int leftX = pad;
-    int leftW = cardLeft - gap - leftX;
-    if (leftW < MulDiv(260, dpi, 96)) leftW = MulDiv(260, dpi, 96);
-
-    int btnSearchW = MulDiv(92, dpi, 96);
-    int searchH    = MulDiv(36, dpi, 96);
-    int editW      = leftW - btnSearchW - MulDiv(8, dpi, 96);
-
-    if (g_hEditQuery) MoveWindow(g_hEditQuery, leftX + MulDiv(10, dpi, 96), pad + MulDiv(8, dpi, 96), editW - MulDiv(20, dpi, 96), searchH - MulDiv(14, dpi, 96), TRUE);
-    if (g_hBtnSearch) MoveWindow(g_hBtnSearch, leftX + editW + MulDiv(8, dpi, 96), pad, btnSearchW - MulDiv(8, dpi, 96), searchH, TRUE);
-
-    int row2Y      = pad + searchH + MulDiv(8, dpi, 96);
-    int btnFolderW = MulDiv(108, dpi, 96);
-    int row2H      = MulDiv(28, dpi, 96);
-    int folderLblW = leftW - btnFolderW - MulDiv(8, dpi, 96);
-
-    if (g_hLblFolder) MoveWindow(g_hLblFolder, leftX + 2, row2Y + 4, folderLblW - 4, row2H - 4, TRUE);
-    if (g_hBtnFolder) MoveWindow(g_hBtnFolder, leftX + folderLblW + MulDiv(4, dpi, 96), row2Y, btnFolderW - MulDiv(4, dpi, 96), row2H, TRUE);
-
-    int statH = MulDiv(22, dpi, 96);
-    int statY = clientH - pad - statH;
-    if (g_hLblStatus) MoveWindow(g_hLblStatus, leftX + 2, statY, leftW - 4, statH, TRUE);
-
-    int listY = row2Y + row2H + MulDiv(8, dpi, 96);
-    int listH = statY - listY - MulDiv(8, dpi, 96);
-    if (g_hListResults) MoveWindow(g_hListResults, leftX, listY, leftW, listH, TRUE);
-
-    int cardPad  = MulDiv(14, dpi, 96);
-    int btnDownH = MulDiv(44, dpi, 96);
-    int btnDownW = cardW - (cardPad * 2);
-    int btnDownX = cardLeft + cardPad;
-    int btnDownY = cardBottom - cardPad - btnDownH;
-    if (g_hBtnDownload) MoveWindow(g_hBtnDownload, btnDownX, btnDownY, btnDownW, btnDownH, TRUE);
-}
-
-static void DoPaste(HWND hEdit) {
-    if (OpenClipboard(NULL)) {
-        HANDLE hData = GetClipboardData(CF_UNICODETEXT);
-        if (hData) {
-            const wchar_t *pText = (const wchar_t*)GlobalLock(hData);
-            if (pText) {
-                size_t len = wcslen(pText);
-                wchar_t *clean = (wchar_t*)malloc((len + 1) * sizeof(wchar_t));
-                if (clean) {
-                    for (size_t i = 0; i <= len; i++) {
-                        clean[i] = (pText[i] == L'\r' || pText[i] == L'\n') ? L' ' : pText[i];
-                    }
-                    SendMessageW(hEdit, EM_REPLACESEL, TRUE, (LPARAM)clean);
-                    free(clean);
-                }
-                GlobalUnlock(hData);
-            }
+    if (!query || !query[0]) {
+        InterlockedExchange(&g_isSearching, 0);
+        if (g_searchCsReady) {
+            EnterCriticalSection(&g_searchCs);
+            FreeResultsLocked();
+            LeaveCriticalSection(&g_searchCs);
         }
-        CloseClipboard();
-    }
-}
-
-static LRESULT CALLBACK SearchEditSubclassProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR dwRefData) {
-    (void)uIdSubclass;
-    HWND hDlg = (HWND)dwRefData;
-
-    if (msg == WM_KEYDOWN) {
-        if (wParam == VK_RETURN) {
-            if (hDlg && g_hBtnSearch) {
-                SendMessageW(hDlg, WM_COMMAND, MAKEWPARAM(IDC_SEARCH_BTN, BN_CLICKED), (LPARAM)g_hBtnSearch);
-            }
-            return 0;
-        }
-        if (wParam == 'V' && (GetKeyState(VK_CONTROL) & 0x8000)) { DoPaste(hWnd); return 0; }
-        if (wParam == 'A' && (GetKeyState(VK_CONTROL) & 0x8000)) { SendMessageW(hWnd, EM_SETSEL, 0, -1); return 0; }
-        if (wParam == 'C' && (GetKeyState(VK_CONTROL) & 0x8000)) { SendMessageW(hWnd, WM_COPY, 0, 0); return 0; }
-        if (wParam == 'X' && (GetKeyState(VK_CONTROL) & 0x8000)) { SendMessageW(hWnd, WM_CUT, 0, 0); return 0; }
-    }
-    else if (msg == WM_CHAR) {
-        if (wParam == 1 || wParam == 22 || wParam == 3 || wParam == 24) return 0;
-    }
-    else if (msg == WM_CONTEXTMENU) {
-        POINT pt = { (short)LOWORD(lParam), (short)HIWORD(lParam) };
-        if (pt.x == -1 && pt.y == -1) {
-            RECT rc;
-            GetWindowRect(hWnd, &rc);
-            pt.x = rc.left;
-            pt.y = rc.bottom;
-        }
-        HMENU hMenu = CreatePopupMenu();
-        AppendMenuW(hMenu, MF_STRING, 1, L"Kes\tCtrl+X");
-        AppendMenuW(hMenu, MF_STRING, 2, L"Kopyala\tCtrl+C");
-        AppendMenuW(hMenu, MF_STRING, 3, L"Yapıştır\tCtrl+V");
-        AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
-        AppendMenuW(hMenu, MF_STRING, 4, L"Tümünü Seç\tCtrl+A");
-
-        DWORD sel = (DWORD)SendMessageW(hWnd, EM_GETSEL, 0, 0);
-        BOOL hasSel = (LOWORD(sel) != HIWORD(sel));
-        if (!hasSel) {
-            EnableMenuItem(hMenu, 1, MF_BYCOMMAND | MF_GRAYED);
-            EnableMenuItem(hMenu, 2, MF_BYCOMMAND | MF_GRAYED);
-        }
-        if (!IsClipboardFormatAvailable(CF_UNICODETEXT) && !IsClipboardFormatAvailable(CF_TEXT)) {
-            EnableMenuItem(hMenu, 3, MF_BYCOMMAND | MF_GRAYED);
-        }
-
-        int cmd = TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hWnd, NULL);
-        DestroyMenu(hMenu);
-
-        if (cmd == 1) SendMessageW(hWnd, WM_CUT, 0, 0);
-        else if (cmd == 2) SendMessageW(hWnd, WM_COPY, 0, 0);
-        else if (cmd == 3) DoPaste(hWnd);
-        else if (cmd == 4) SendMessageW(hWnd, EM_SETSEL, 0, -1);
-        return 0;
+        return gen;
     }
 
-    return DefSubclassProc(hWnd, msg, wParam, lParam);
+    EmbeddedSearchTask *task = (EmbeddedSearchTask*)calloc(1, sizeof(EmbeddedSearchTask));
+    if (!task) return gen;
+    task->gen = gen;
+    wcsncpy(task->query, query, 255);
+    task->query[255] = L'\0';
+
+    InterlockedExchange(&g_isSearching, 1);
+    HANDLE hT = CreateThread(NULL, 0, EmbeddedSearchThread, task, 0, NULL);
+    if (hT) CloseHandle(hT);
+    else {
+        InterlockedExchange(&g_isSearching, 0);
+        free(task);
+    }
+    return gen;
 }
 
-static LRESULT CALLBACK SearchWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-    static HBRUSH hBrBg = NULL;
-    static HBRUSH hBrBox = NULL;
-    static HBRUSH hBrList = NULL;
-    static HFONT hFont = NULL;
-    static HFONT hFontBold = NULL;
-    static HFONT hFontSmall = NULL;
-    static HFONT hFontIcon = NULL;
-    static HDC s_memDC = NULL;
-    static HBITMAP s_memBmp = NULL;
-    static HBITMAP s_oldBmp = NULL;
-    static int s_memW = 0, s_memH = 0;
-
-    switch (msg) {
-        case WM_CREATE: {
-            g_hDlg = hWnd;
-            int dpi = GetSearchWindowDpi(hWnd);
-
-            if (!g_results) {
-                g_results = (SearchItem*)calloc(MAX_SEARCH_RESULTS, sizeof(SearchItem));
-            }
-            g_resultCount = 0;
-            if (!g_isDownloading) g_downloadPct = -1;
-
-            BOOL useDark = TRUE;
-            DwmSetWindowAttribute(hWnd, 20, &useDark, sizeof(useDark));
-            DwmSetWindowAttribute(hWnd, 19, &useDark, sizeof(useDark));
-            DWORD cornerPref = 2; // DWMWCP_ROUND
-            DwmSetWindowAttribute(hWnd, 33, &cornerPref, sizeof(cornerPref));
-
-            hBrBg   = CreateSolidBrush(COLOR_SEARCH_BG);
-            hBrBox  = CreateSolidBrush(COLOR_SEARCH_BOX);
-            hBrList = CreateSolidBrush(COLOR_SEARCH_LIST);
-
-            int sMain  = -MulDiv(10, dpi, 72);
-            int sBold  = -MulDiv(10, dpi, 72);
-            int sSmall = -MulDiv(9,  dpi, 72);
-            int sIcon  = -MulDiv(11, dpi, 72);
-
-            const wchar_t *fontFamily = NULL;
-            const wchar_t *iconFamily = NULL;
-            GetCachedSearchFonts(&fontFamily, &iconFamily);
-
-            hFont      = CreateFontW(sMain,  0, 0, 0, FW_NORMAL,   FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, fontFamily);
-            hFontBold  = CreateFontW(sBold,  0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, fontFamily);
-            hFontSmall = CreateFontW(sSmall, 0, 0, 0, FW_NORMAL,   FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, fontFamily);
-            hFontIcon  = CreateFontW(sIcon,  0, 0, 0, FW_NORMAL,   FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, iconFamily);
-
-            g_hEditQuery = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 0, 0, 10, 10, hWnd, (HMENU)IDC_SEARCH_EDIT, GetModuleHandle(NULL), NULL);
-            g_hBtnSearch = CreateWindowExW(0, L"BUTTON", L"Ara", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 10, 10, hWnd, (HMENU)IDC_SEARCH_BTN, GetModuleHandle(NULL), NULL);
-
-            wchar_t folderTxt[MAX_PATH + 32];
-            _snwprintf(folderTxt, MAX_PATH + 31, L"Klasör: %s", g_downloadFolder);
-            folderTxt[MAX_PATH + 31] = L'\0';
-            g_hLblFolder = CreateWindowExW(0, L"STATIC", folderTxt, WS_CHILD | WS_VISIBLE | SS_LEFT | SS_ENDELLIPSIS, 0, 0, 10, 10, hWnd, (HMENU)IDC_SEARCH_FOLDER_LBL, GetModuleHandle(NULL), NULL);
-            g_hBtnFolder = CreateWindowExW(0, L"BUTTON", L"Klasör Seç", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 10, 10, hWnd, (HMENU)IDC_SEARCH_FOLDER_BTN, GetModuleHandle(NULL), NULL);
-
-            g_hListResults = CreateWindowExW(0, L"LISTBOX", L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT, 0, 0, 10, 10, hWnd, (HMENU)IDC_SEARCH_LIST, GetModuleHandle(NULL), NULL);
-            SendMessageW(g_hListResults, LB_SETITEMHEIGHT, 0, MulDiv(60, dpi, 96));
-
-            g_hLblStatus = CreateWindowExW(0, L"STATIC", L"Şarkı veya sanatçı adı yazıp Enter'a basın.", WS_CHILD | WS_VISIBLE | SS_LEFT | SS_ENDELLIPSIS, 0, 0, 10, 10, hWnd, (HMENU)IDC_SEARCH_STAT, GetModuleHandle(NULL), NULL);
-            g_hBtnDownload = CreateWindowExW(0, L"BUTTON", L"İndir ve Ekle", WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 10, 10, hWnd, (HMENU)IDC_SEARCH_DOWN, GetModuleHandle(NULL), NULL);
-
-            SendMessageW(g_hEditQuery, WM_SETFONT, (WPARAM)hFont, TRUE);
-            SendMessageW(g_hEditQuery, 0x1501 /* EM_SETCUEBANNER */, TRUE, (LPARAM)L"Şarkı veya sanatçı ara...");
-            SendMessageW(g_hLblFolder, WM_SETFONT, (WPARAM)hFontSmall, TRUE);
-            SendMessageW(g_hLblStatus, WM_SETFONT, (WPARAM)hFontSmall, TRUE);
-
-            SetWindowSubclass(g_hEditQuery, SearchEditSubclassProc, 1, (DWORD_PTR)hWnd);
-
-            EnableWindow(g_hBtnDownload, FALSE);
-            LayoutSearchControls(hWnd);
-            SetFocus(g_hEditQuery);
-            return 0;
-        }
-
-        case WM_SIZE: {
-            LayoutSearchControls(hWnd);
-            InvalidateRect(hWnd, NULL, FALSE);
-            return 0;
-        }
-
-        case WM_GETMINMAXINFO: {
-            MINMAXINFO *mmi = (MINMAXINFO*)lParam;
-            int dpi = GetSearchWindowDpi(hWnd);
-            mmi->ptMinTrackSize.x = MulDiv(680, dpi, 96);
-            mmi->ptMinTrackSize.y = MulDiv(460, dpi, 96);
-            return 0;
-        }
-
-        case WM_ERASEBKGND:
-            return 1;
-
-        case WM_CTLCOLORSTATIC:
-        case WM_CTLCOLORDLG: {
-            HDC hdc = (HDC)wParam;
-            SetBkMode(hdc, TRANSPARENT);
-            SetTextColor(hdc, RGB(161, 161, 170));
-            return (LRESULT)hBrBg;
-        }
-
-        case WM_CTLCOLOREDIT: {
-            HDC hdc = (HDC)wParam;
-            SetBkMode(hdc, OPAQUE);
-            SetBkColor(hdc, COLOR_SEARCH_BOX);
-            SetTextColor(hdc, RGB(255, 255, 255));
-            return (LRESULT)hBrBox;
-        }
-
-        case WM_CTLCOLORLISTBOX: {
-            HDC hdc = (HDC)wParam;
-            SetBkMode(hdc, OPAQUE);
-            SetBkColor(hdc, COLOR_SEARCH_LIST);
-            SetTextColor(hdc, RGB(255, 255, 255));
-            return (LRESULT)hBrList;
-        }
-
-        case WM_DRAWITEM: {
-            DRAWITEMSTRUCT *dis = (DRAWITEMSTRUCT*)lParam;
-            if (dis->CtlType == ODT_BUTTON) {
-                BOOL isPressed = (dis->itemState & ODS_SELECTED) != 0;
-                BOOL isDisabled = (dis->itemState & ODS_DISABLED) != 0;
-
-                FillRect(dis->hDC, &dis->rcItem, (dis->CtlID == IDC_SEARCH_DOWN) ? hBrList : hBrBg);
-                if (dis->CtlID == IDC_SEARCH_DOWN) {
-                    HGDIOBJ oldBr = SelectObject(dis->hDC, GetStockObject(DC_BRUSH));
-                    SetDCBrushColor(dis->hDC, COLOR_SEARCH_CARD);
-                    PatBlt(dis->hDC, dis->rcItem.left, dis->rcItem.top, dis->rcItem.right - dis->rcItem.left, dis->rcItem.bottom - dis->rcItem.top, PATCOPY);
-                    SelectObject(dis->hDC, oldBr);
-
-                    COLORREF bg = isDisabled ? RGB(32, 32, 36) : (isPressed ? COLOR_ACCENT_PURPLE : COLOR_ACCENT_ORANGE);
-                    COLORREF txtCol = isDisabled ? RGB(145, 145, 155) : RGB(5, 5, 5);
-                    RECT rcBtn = dis->rcItem;
-                    if (isPressed) InflateRect(&rcBtn, -1, -1);
-                    DrawFastCard(dis->hDC, &rcBtn, bg, bg, 10);
-                    SetBkMode(dis->hDC, TRANSPARENT);
-                    SelectObject(dis->hDC, hFontBold);
-                    SetTextColor(dis->hDC, txtCol);
-
-                    wchar_t btnTxt[64];
-                    if (g_isDownloading) {
-                        int p = g_downloadPct < 0 ? 0 : g_downloadPct;
-                        _snwprintf(btnTxt, 63, L"İndiriliyor • %%%d", p);
-                        btnTxt[63] = L'\0';
-                    } else {
-                        wcscpy(btnTxt, L"İndir ve Listeye Ekle");
-                    }
-                    DrawTextW(dis->hDC, btnTxt, -1, &rcBtn, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-                    return TRUE;
-                }
-                else if (dis->CtlID == IDC_SEARCH_BTN) {
-                    COLORREF bg = isDisabled ? RGB(26, 26, 30) : (isPressed ? COLOR_ACCENT_PURPLE : COLOR_ACCENT_ORANGE);
-                    COLORREF txtCol = isDisabled ? RGB(100, 100, 108) : RGB(5, 5, 5);
-                    RECT rcBtn = dis->rcItem;
-                    if (isPressed) InflateRect(&rcBtn, -1, -1);
-                    DrawFastCard(dis->hDC, &rcBtn, bg, bg, 10);
-                    SetBkMode(dis->hDC, TRANSPARENT);
-                    SelectObject(dis->hDC, hFontBold);
-                    SetTextColor(dis->hDC, txtCol);
-                    DrawTextW(dis->hDC, g_isSearching ? L"Aranıyor" : L"Ara", -1, &rcBtn, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-                    return TRUE;
-                }
-                else if (dis->CtlID == IDC_SEARCH_FOLDER_BTN) {
-                    COLORREF bg = isPressed ? RGB(38, 38, 38) : RGB(24, 24, 24);
-                    DrawFastCard(dis->hDC, &dis->rcItem, bg, COLOR_SEARCH_BORDER, 8);
-                    SetBkMode(dis->hDC, TRANSPARENT);
-                    SelectObject(dis->hDC, hFontSmall);
-                    SetTextColor(dis->hDC, RGB(240, 240, 245));
-                    DrawTextW(dis->hDC, L"Klasör Seç", -1, &dis->rcItem, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-                    return TRUE;
-                }
-            }
-            else if (dis->CtlType == ODT_LISTBOX && dis->itemID != (UINT)-1) {
-                int idx = (int)dis->itemID;
-                BOOL isSel = (dis->itemState & ODS_SELECTED) != 0;
-
-                FillRect(dis->hDC, &dis->rcItem, hBrList);
-
-                COLORREF bg = isSel ? RGB(28, 18, 30) : COLOR_SEARCH_LIST;
-                RECT rcRow = dis->rcItem;
-                InflateRect(&rcRow, -4, -2);
-                if (isSel) {
-                    DrawFastCard(dis->hDC, &rcRow, bg, COLOR_ACCENT_PINK, 8);
-                }
-
-                if (g_results && idx < g_resultCount) {
-                    SearchItem *si = &g_results[idx];
-                    int dpi = GetSearchWindowDpi(hWnd);
-                    int rowH = rcRow.bottom - rcRow.top;
-
-                    if (isSel) {
-                        RECT rcPill = { rcRow.left + 3, rcRow.top + MulDiv(10, dpi, 96), rcRow.left + 6, rcRow.bottom - MulDiv(10, dpi, 96) };
-                        DrawFastCard(dis->hDC, &rcPill, COLOR_ACCENT_ORANGE, COLOR_ACCENT_ORANGE, 2);
-                    }
-
-                    int thumbW = MulDiv(78, dpi, 96);
-                    int thumbH = MulDiv(44, dpi, 96);
-                    int thumbX = rcRow.left + MulDiv(10, dpi, 96);
-                    int thumbY = rcRow.top + (rowH - thumbH) / 2;
-                    RECT rcThumb = { thumbX, thumbY, thumbX + thumbW, thumbY + thumbH };
-
-                    DrawFastCard(dis->hDC, &rcThumb, RGB(24, 24, 24), COLOR_SEARCH_BORDER, 6);
-
-                    if (si->pThumb) {
-                        OLE_XSIZE_HIMETRIC cx;
-                        OLE_YSIZE_HIMETRIC cy;
-                        si->pThumb->lpVtbl->get_Width(si->pThumb, &cx);
-                        si->pThumb->lpVtbl->get_Height(si->pThumb, &cy);
-                        int oldMode = SetStretchBltMode(dis->hDC, HALFTONE);
-                        SetBrushOrgEx(dis->hDC, 0, 0, NULL);
-                        si->pThumb->lpVtbl->Render(si->pThumb, dis->hDC, rcThumb.left + 1, rcThumb.top + 1, thumbW - 2, thumbH - 2, 0, cy, cx, -cy, NULL);
-                        SetStretchBltMode(dis->hDC, oldMode);
-                    } else {
-                        SetBkMode(dis->hDC, TRANSPARENT);
-                        SelectObject(dis->hDC, hFontIcon);
-                        SetTextColor(dis->hDC, RGB(113, 113, 122));
-                        DrawTextW(dis->hDC, L"\uE768", -1, &rcThumb, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-                    }
-
-                    if (si->duration > 0) {
-                        wchar_t durBuf[16];
-                        _snwprintf(durBuf, 15, L"%02d:%02d", si->duration / 60, si->duration % 60);
-                        durBuf[15] = L'\0';
-                        int badgeW = MulDiv(38, dpi, 96);
-                        int badgeH = MulDiv(15, dpi, 96);
-                        RECT rcDurBadge = { rcThumb.right - badgeW - 3, rcThumb.bottom - badgeH - 3, rcThumb.right - 3, rcThumb.bottom - 3 };
-                        DrawFastCard(dis->hDC, &rcDurBadge, RGB(16, 16, 16), COLOR_SEARCH_BORDER, 4);
-                        SetBkMode(dis->hDC, TRANSPARENT);
-                        SelectObject(dis->hDC, hFontSmall);
-                        SetTextColor(dis->hDC, RGB(245, 245, 248));
-                        DrawTextW(dis->hDC, durBuf, -1, &rcDurBadge, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-                    }
-
-                    int textLeft = rcThumb.right + MulDiv(12, dpi, 96);
-                    int textRight = rcRow.right - MulDiv(10, dpi, 96);
-                    int midY = rcRow.top + rowH / 2;
-                    RECT rcTitle = { textLeft, rcRow.top + MulDiv(6, dpi, 96), textRight, midY + MulDiv(1, dpi, 96) };
-                    RECT rcSub   = { textLeft, midY + MulDiv(1, dpi, 96), textRight, rcRow.bottom - MulDiv(6, dpi, 96) };
-
-                    SetBkMode(dis->hDC, TRANSPARENT);
-                    SelectObject(dis->hDC, hFontBold);
-                    SetTextColor(dis->hDC, isSel ? RGB(255, 255, 255) : RGB(238, 238, 242));
-                    DrawTextW(dis->hDC, si->cleanTitle, -1, &rcTitle, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-
-                    SelectObject(dis->hDC, hFontSmall);
-                    SetTextColor(dis->hDC, isSel ? COLOR_ACCENT_PINK : RGB(161, 161, 170));
-                    DrawTextW(dis->hDC, si->uploader, -1, &rcSub, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-                }
-                return TRUE;
-            }
-            break;
-        }
-
-        case WM_PAINT: {
-            PAINTSTRUCT ps;
-            HDC screenDC = BeginPaint(hWnd, &ps);
-
-            RECT rcClient;
-            GetClientRect(hWnd, &rcClient);
-            int clientW = rcClient.right - rcClient.left;
-            int clientH = rcClient.bottom - rcClient.top;
-            if (clientW <= 0 || clientH <= 0) {
-                EndPaint(hWnd, &ps);
-                return 0;
-            }
-
-            if (!s_memDC || !s_memBmp || s_memW != clientW || s_memH != clientH) {
-                if (s_memDC) {
-                    if (s_oldBmp) SelectObject(s_memDC, s_oldBmp);
-                    if (s_memBmp) DeleteObject(s_memBmp);
-                    DeleteDC(s_memDC);
-                }
-                s_memDC  = CreateCompatibleDC(screenDC);
-                s_memBmp = CreateCompatibleBitmap(screenDC, clientW, clientH);
-                s_oldBmp = (HBITMAP)SelectObject(s_memDC, s_memBmp);
-                s_memW   = clientW;
-                s_memH   = clientH;
-            }
-
-            HDC hdc = s_memDC;
-            FillRect(hdc, &rcClient, hBrBg);
-
-            int dpi = GetSearchWindowDpi(hWnd);
-            int pad = MulDiv(16, dpi, 96);
-            int gap = MulDiv(14, dpi, 96);
-
-            int cardW = MulDiv(280, dpi, 96);
-            if (cardW > clientW / 2) cardW = clientW / 2;
-            if (cardW < MulDiv(240, dpi, 96)) cardW = MulDiv(240, dpi, 96);
-
-            int cardRight  = clientW - pad;
-            int cardLeft   = cardRight - cardW;
-            int cardTop    = pad;
-            int cardBottom = clientH - pad;
-
-            int leftX = pad;
-            int leftW = cardLeft - gap - leftX;
-            if (leftW < MulDiv(260, dpi, 96)) leftW = MulDiv(260, dpi, 96);
-
-            int btnSearchW = MulDiv(92, dpi, 96);
-            int searchH    = MulDiv(36, dpi, 96);
-            int editW      = leftW - btnSearchW - MulDiv(8, dpi, 96);
-
-            RECT rcEditBorder = { leftX, pad, leftX + editW, pad + searchH };
-            DrawFastCard(hdc, &rcEditBorder, COLOR_SEARCH_BOX, COLOR_SEARCH_BORDER, 10);
-
-            int row2Y = pad + searchH + MulDiv(8, dpi, 96);
-            int row2H = MulDiv(28, dpi, 96);
-            int statH = MulDiv(22, dpi, 96);
-            int statY = clientH - pad - statH;
-            int listY = row2Y + row2H + MulDiv(8, dpi, 96);
-            int listH = statY - listY - MulDiv(8, dpi, 96);
-
-            RECT rcListBorder = { leftX - 1, listY - 1, leftX + leftW + 1, listY + listH + 1 };
-            DrawFastCard(hdc, &rcListBorder, COLOR_SEARCH_LIST, COLOR_SEARCH_BORDER, 10);
-
-            RECT rcCard = { cardLeft, cardTop, cardRight, cardBottom };
-            DrawFastCard(hdc, &rcCard, COLOR_SEARCH_CARD, COLOR_SEARCH_BORDER, 12);
-
-            int cardPad = MulDiv(14, dpi, 96);
-            int thumbW  = cardW - (cardPad * 2);
-            int thumbH  = (thumbW * 9) / 16;
-            RECT rcThumb = { cardLeft + cardPad, cardTop + cardPad, cardLeft + cardPad + thumbW, cardTop + cardPad + thumbH };
-            DrawFastCard(hdc, &rcThumb, RGB(24, 24, 24), COLOR_SEARCH_BORDER, 8);
-
-            int sel = (int)SendMessageW(g_hListResults, LB_GETCURSEL, 0, 0);
-            IPicture *curPic = (g_results && sel >= 0 && sel < g_resultCount) ? g_results[sel].pThumb : NULL;
-            if (curPic) {
-                OLE_XSIZE_HIMETRIC cx;
-                OLE_YSIZE_HIMETRIC cy;
-                curPic->lpVtbl->get_Width(curPic, &cx);
-                curPic->lpVtbl->get_Height(curPic, &cy);
-                int oldMode = SetStretchBltMode(hdc, HALFTONE);
-                SetBrushOrgEx(hdc, 0, 0, NULL);
-                curPic->lpVtbl->Render(curPic, hdc, rcThumb.left + 1, rcThumb.top + 1, thumbW - 2, thumbH - 2, 0, cy, cx, -cy, NULL);
-                SetStretchBltMode(hdc, oldMode);
-            } else {
-                SetBkMode(hdc, TRANSPARENT);
-                SelectObject(hdc, hFontSmall);
-                SetTextColor(hdc, RGB(113, 113, 122));
-                const wchar_t *holderTxt = (sel >= 0) ? L"Kapak yükleniyor..." : L"Önizleme için şarkı arayın";
-                DrawTextW(hdc, holderTxt, -1, &rcThumb, DT_CENTER | DT_VCENTER | DT_WORDBREAK);
-            }
-
-            if (g_results && sel >= 0 && sel < g_resultCount) {
-                SetBkMode(hdc, TRANSPARENT);
-                int metaY  = rcThumb.bottom + MulDiv(14, dpi, 96);
-                int titleH = MulDiv(46, dpi, 96);
-
-                RECT rcTitle = { rcThumb.left, metaY, rcThumb.right, metaY + titleH };
-                SelectObject(hdc, hFontBold);
-                SetTextColor(hdc, RGB(255, 255, 255));
-                DrawTextW(hdc, g_results[sel].cleanTitle, -1, &rcTitle, DT_LEFT | DT_TOP | DT_WORDBREAK | DT_END_ELLIPSIS);
-
-                int artistY = metaY + titleH + MulDiv(4, dpi, 96);
-                int artistH = MulDiv(22, dpi, 96);
-                RECT rcArtist = { rcThumb.left, artistY, rcThumb.right, artistY + artistH };
-                SelectObject(hdc, hFont);
-                SetTextColor(hdc, RGB(161, 161, 170));
-                DrawTextW(hdc, g_results[sel].uploader, -1, &rcArtist, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
-
-                int durY = artistY + artistH + MulDiv(4, dpi, 96);
-                int durH = MulDiv(20, dpi, 96);
-                RECT rcMeta = { rcThumb.left, durY, rcThumb.right, durY + durH };
-                SelectObject(hdc, hFontSmall);
-                SetTextColor(hdc, COLOR_ACCENT_ORANGE);
-                wchar_t metaTxt[128];
-                int m = g_results[sel].duration / 60;
-                int s = g_results[sel].duration % 60;
-                _snwprintf(metaTxt, 127, L"%02d:%02d  •  %s", m, s, g_results[sel].source);
-                metaTxt[127] = L'\0';
-                DrawTextW(hdc, metaTxt, -1, &rcMeta, DT_LEFT | DT_TOP | DT_SINGLELINE);
-            }
-
-            // Canlı İndirme Yüzdesi ve Sunset-Neon İlerleme Çubuğu
-            if (g_isDownloading || g_downloadPct >= 0) {
-                int btnDownH = MulDiv(44, dpi, 96);
-                int btnDownY = cardBottom - cardPad - btnDownH;
-                int progBoxH = MulDiv(46, dpi, 96);
-                int progBoxY = btnDownY - MulDiv(10, dpi, 96) - progBoxH;
-
-                RECT rcProgBox = { rcThumb.left, progBoxY, rcThumb.right, progBoxY + progBoxH };
-                DrawFastCard(hdc, &rcProgBox, RGB(22, 16, 26), g_isDownloading ? COLOR_ACCENT_PINK : COLOR_SEARCH_BORDER, 10);
-
-                int shownPct = g_downloadPct < 0 ? 0 : g_downloadPct;
-                RECT rcPLbl = { rcProgBox.left + MulDiv(10, dpi, 96), rcProgBox.top + MulDiv(6, dpi, 96), rcProgBox.right - MulDiv(54, dpi, 96), rcProgBox.top + MulDiv(24, dpi, 96) };
-                RECT rcPPct = { rcProgBox.right - MulDiv(54, dpi, 96), rcProgBox.top + MulDiv(6, dpi, 96), rcProgBox.right - MulDiv(10, dpi, 96), rcProgBox.top + MulDiv(24, dpi, 96) };
-
-                SetBkMode(hdc, TRANSPARENT);
-                SelectObject(hdc, hFontSmall);
-                SetTextColor(hdc, RGB(235, 235, 240));
-                DrawTextW(hdc, g_isDownloading ? L"İndirme durumu" : L"✓ İndirme tamamlandı", -1, &rcPLbl, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-
-                wchar_t pctTxt[16];
-                _snwprintf(pctTxt, 15, L"%%%d", shownPct);
-                pctTxt[15] = L'\0';
-                SelectObject(hdc, hFontBold);
-                SetTextColor(hdc, COLOR_ACCENT_ORANGE);
-                DrawTextW(hdc, pctTxt, -1, &rcPPct, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-
-                RECT rcPTrack = { rcProgBox.left + MulDiv(10, dpi, 96), rcProgBox.bottom - MulDiv(14, dpi, 96), rcProgBox.right - MulDiv(10, dpi, 96), rcProgBox.bottom - MulDiv(7, dpi, 96) };
-                DrawNeonProgressBarGdi(hdc, &rcPTrack, shownPct);
-            }
-
-            BitBlt(screenDC, 0, 0, clientW, clientH, hdc, 0, 0, SRCCOPY);
-            EndPaint(hWnd, &ps);
-            return 0;
-        }
-
-        case WM_COMMAND: {
-            int wmId = LOWORD(wParam);
-            int wmEvent = HIWORD(wParam);
-
-            if (wmId == IDC_SEARCH_FOLDER_BTN) {
-                ChooseFolderDialog(hWnd);
-            }
-            else if (wmId == IDC_SEARCH_BTN) {
-                if (g_isSearching || g_isDownloading) break;
-
-                wchar_t query[512] = {0};
-                GetWindowTextW(g_hEditQuery, query, 511);
-                if (wcslen(query) == 0) break;
-
-                FreeSearchResults();
-                InterlockedIncrement(&g_searchGen);
-
-                g_isSearching = TRUE;
-                g_downloadPct = -1;
-                EnableWindow(g_hBtnSearch, FALSE);
-                EnableWindow(g_hBtnDownload, FALSE);
-                SendMessageW(g_hListResults, LB_RESETCONTENT, 0, 0);
-                SetWindowTextW(g_hLblStatus, L"YouTube taranıyor...");
-                InvalidateRect(hWnd, NULL, FALSE);
-
-                wchar_t *qCopy = _wcsdup(query);
-                HANDLE hT = CreateThread(NULL, 64 * 1024, SearchThread, qCopy, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
-                if (hT) CloseHandle(hT);
-            }
-            else if (wmId == IDC_SEARCH_LIST) {
-                if (wmEvent == LBN_SELCHANGE) {
-                    int sel = (int)SendMessageW(g_hListResults, LB_GETCURSEL, 0, 0);
-                    BOOL hasSel = (sel >= 0 && sel < g_resultCount);
-                    if (!g_isDownloading) g_downloadPct = -1;
-                    EnableWindow(g_hBtnDownload, hasSel && !g_isDownloading);
-                    InvalidateRect(hWnd, NULL, FALSE);
-                } else if (wmEvent == LBN_DBLCLK) {
-                    SendMessageW(hWnd, WM_COMMAND, MAKEWPARAM(IDC_SEARCH_DOWN, BN_CLICKED), (LPARAM)g_hBtnDownload);
-                }
-            }
-            else if (wmId == IDC_SEARCH_DOWN) {
-                int sel = (int)SendMessageW(g_hListResults, LB_GETCURSEL, 0, 0);
-                if (!g_results || sel < 0 || sel >= g_resultCount || g_isDownloading) break;
-
-                g_isDownloading = TRUE;
-                g_downloadPct = 0;
-                wcsncpy(g_activeDlTitle, g_results[sel].cleanTitle, 255);
-                g_activeDlTitle[255] = L'\0';
-
-                EnableWindow(g_hBtnDownload, FALSE);
-                EnableWindow(g_hBtnSearch, FALSE);
-                InvalidateRect(g_hBtnDownload, NULL, FALSE);
-                InvalidateRect(hWnd, NULL, FALSE);
-
-                wchar_t statusTxt[256];
-                _snwprintf(statusTxt, 255, L"İndiriliyor (%%0): %s", g_results[sel].cleanTitle);
-                statusTxt[255] = L'\0';
-                SetWindowTextW(g_hLblStatus, statusTxt);
-
-                if (IsWindow(g_hParent)) {
-                    PostMessageW(g_hParent, WM_APP_SINGLE_DL_PROGRESS, 0, 0);
-                }
-
-                DownloadParam *dp = (DownloadParam*)malloc(sizeof(DownloadParam));
-                wcsncpy(dp->url, g_results[sel].url, 511);
-                dp->url[511] = L'\0';
-                wcsncpy(dp->folder, g_downloadFolder, MAX_PATH - 1);
-                dp->folder[MAX_PATH - 1] = L'\0';
-
-                HANDLE hT = CreateThread(NULL, 64 * 1024, DownloadThread, dp, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
-                if (hT) CloseHandle(hT);
-            }
-            break;
-        }
-
-        case WM_APP_DOWN_PROGRESS: {
-            int pct = (int)wParam;
-            wchar_t statusTxt[300];
-            _snwprintf(statusTxt, 299, L"İndiriliyor (%%%d): %s", pct, g_activeDlTitle);
-            statusTxt[299] = L'\0';
-            SetWindowTextW(g_hLblStatus, statusTxt);
-            InvalidateRect(g_hBtnDownload, NULL, FALSE);
-            InvalidateRect(hWnd, NULL, FALSE);
-            break;
-        }
-
-        case WM_APP_SEARCH_DONE: {
-            EnableWindow(g_hBtnSearch, TRUE);
-            InvalidateRect(g_hBtnSearch, NULL, FALSE);
-            SendMessageW(g_hListResults, LB_RESETCONTENT, 0, 0);
-
-            if (!g_results || g_resultCount == 0) {
-                SetWindowTextW(g_hLblStatus, L"Sonuç bulunamadı.");
-            } else {
-                for (int i = 0; i < g_resultCount; i++) {
-                    SendMessageW(g_hListResults, LB_ADDSTRING, 0, (LPARAM)g_results[i].cleanTitle);
-                }
-                wchar_t stat[128];
-                _snwprintf(stat, 127, L"%d sonuç bulundu • Çift tıklayarak hemen indirebilirsiniz", g_resultCount);
-                stat[127] = L'\0';
-                SetWindowTextW(g_hLblStatus, stat);
-
-                SendMessageW(g_hListResults, LB_SETCURSEL, 0, 0);
-                EnableWindow(g_hBtnDownload, !g_isDownloading);
-
-                LONG curGen = g_searchGen;
-                for (int i = 0; i < g_resultCount; i++) {
-                    SingleThumbTask *task = (SingleThumbTask*)malloc(sizeof(SingleThumbTask));
-                    task->itemIndex = i;
-                    task->searchGen = curGen;
-                    wcsncpy(task->id, g_results[i].id, 63);
-                    task->id[63] = L'\0';
-                    HANDLE hT = CreateThread(NULL, 64 * 1024, SingleThumbThread, task, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
-                    if (hT) CloseHandle(hT);
-                }
-            }
-            InvalidateRect(hWnd, NULL, FALSE);
-            break;
-        }
-
-        case WM_APP_THUMB_READY: {
-            int readyIdx = (int)wParam;
-            if (IsWindow(g_hListResults)) {
-                InvalidateRect(g_hListResults, NULL, FALSE);
-            }
-            int sel = (int)SendMessageW(g_hListResults, LB_GETCURSEL, 0, 0);
-            if (sel == readyIdx) {
-                InvalidateRect(hWnd, NULL, FALSE);
-            }
-            break;
-        }
-
-        case WM_APP_DOWN_DONE: {
-            EnableWindow(g_hBtnSearch, TRUE);
-            int sel = (int)SendMessageW(g_hListResults, LB_GETCURSEL, 0, 0);
-            EnableWindow(g_hBtnDownload, (sel >= 0));
-            InvalidateRect(g_hBtnDownload, NULL, FALSE);
-
-            BOOL success = (BOOL)wParam;
-            if (success) {
-                g_downloadPct = 100;
-                SetWindowTextW(g_hLblStatus, L"✓ Tamamlandı (%100)! Şarkı listenin en üstüne eklendi.");
-                if (IsWindow(g_hParent)) {
-                    PostMessageW(g_hParent, WM_APP_FILE_DOWNLOADED, 0, 0);
-                }
-            } else {
-                g_downloadPct = -1;
-                SetWindowTextW(g_hLblStatus, L"İndirme başarısız oldu. Tekrar deneyin.");
-            }
-            InvalidateRect(hWnd, NULL, FALSE);
-            break;
-        }
-
-        case WM_DESTROY: {
-            InterlockedIncrement(&g_searchGen);
-            RemoveWindowSubclass(g_hEditQuery, SearchEditSubclassProc, 1);
-            FreeSearchResults();
-            if (g_results) {
-                free(g_results);
-                g_results = NULL;
-            }
-            if (s_memDC) {
-                if (s_oldBmp) SelectObject(s_memDC, s_oldBmp);
-                if (s_memBmp) DeleteObject(s_memBmp);
-                DeleteDC(s_memDC);
-                s_memDC = NULL; s_memBmp = NULL; s_oldBmp = NULL;
-                s_memW = 0; s_memH = 0;
-            }
-            if (hBrBg)   { DeleteObject(hBrBg);   hBrBg = NULL; }
-            if (hBrBox)  { DeleteObject(hBrBox);  hBrBox = NULL; }
-            if (hBrList) { DeleteObject(hBrList); hBrList = NULL; }
-            if (hFont)      { DeleteObject(hFont);      hFont = NULL; }
-            if (hFontBold)  { DeleteObject(hFontBold);  hFontBold = NULL; }
-            if (hFontSmall) { DeleteObject(hFontSmall); hFontSmall = NULL; }
-            if (hFontIcon)  { DeleteObject(hFontIcon);  hFontIcon = NULL; }
-            g_hDlg = NULL;
-            return 0;
+void SearchEngine_CancelAndClear(void) {
+    SearchEngine_StartSearch(L"");
+}
+
+BOOL SearchEngine_IsSearching(void) {
+    return InterlockedCompareExchange(&g_isSearching, 0, 0) != 0;
+}
+
+int SearchEngine_GetCount(void) {
+    if (!g_searchCsReady) return 0;
+    EnterCriticalSection(&g_searchCs);
+    int n = g_resultCount;
+    LeaveCriticalSection(&g_searchCs);
+    return n;
+}
+
+LONG SearchEngine_GetGeneration(void) {
+    return InterlockedCompareExchange(&g_searchGen, 0, 0);
+}
+
+BOOL SearchEngine_CopyItem(int index, SearchEngineItem *outItem) {
+    if (!outItem || !g_searchCsReady || index < 0) return FALSE;
+    EnterCriticalSection(&g_searchCs);
+    BOOL ok = FALSE;
+    if (index < g_resultCount) {
+        *outItem = g_results[index];
+        outItem->thumbBytes = NULL; // Ham byte sahipliği ConsumeThumbBytes ile aktarılır
+        ok = TRUE;
+    }
+    LeaveCriticalSection(&g_searchCs);
+    return ok;
+}
+
+BOOL SearchEngine_ConsumeThumbBytes(int index, LONG expectedGen, BYTE **outBytes, DWORD *outSize) {
+    if (!outBytes || !outSize || !g_searchCsReady || index < 0) return FALSE;
+    *outBytes = NULL;
+    *outSize = 0;
+    if (InterlockedCompareExchange(&g_searchGen, 0, 0) != expectedGen) return FALSE;
+
+    EnterCriticalSection(&g_searchCs);
+    BOOL ok = FALSE;
+    if (index < g_resultCount && g_results[index].thumbBytes && g_results[index].thumbSize > 0) {
+        *outBytes = g_results[index].thumbBytes;
+        *outSize  = g_results[index].thumbSize;
+        g_results[index].thumbBytes = NULL;
+        g_results[index].thumbSize  = 0;
+        ok = TRUE;
+    }
+    LeaveCriticalSection(&g_searchCs);
+    return ok;
+}
+
+BOOL SearchEngine_StartDownload(int index, const wchar_t *destFolder) {
+    if (!g_searchCsReady || index < 0) return FALSE;
+
+    if (destFolder && destFolder[0]) {
+        SearchEngine_SetDownloadFolder(destFolder);
+    }
+
+    EnterCriticalSection(&g_searchCs);
+    if (index >= g_resultCount || !g_results[index].url[0]) {
+        LeaveCriticalSection(&g_searchCs);
+        return FALSE;
+    }
+
+    if (g_results[index].downloaded) {
+        LeaveCriticalSection(&g_searchCs);
+        return FALSE;
+    }
+    const wchar_t *itemId = g_results[index].id;
+    const wchar_t *itemUrl = g_results[index].url;
+    const wchar_t *itemTitle = g_results[index].cleanTitle[0] ? g_results[index].cleanTitle : g_results[index].rawTitle;
+
+    // Su an aktif iniyor, duraklatilmis veya zaten kuyruktaysa cift ekleme
+    BOOL alreadyPending = FALSE;
+    if (g_hasActiveItem && itemId[0] && wcscmp(g_activeItem.id, itemId) == 0) {
+        alreadyPending = TRUE;
+    }
+    if (!alreadyPending && InterlockedCompareExchange(&g_isDownloading, 0, 0) != 0 &&
+        itemId[0] && wcscmp(g_activeDlId, itemId) == 0) {
+        alreadyPending = TRUE;
+    }
+    for (int i = 0; i < g_dlQueueCount && !alreadyPending; i++) {
+        if ((itemId[0] && wcscmp(g_dlQueue[i].id, itemId) == 0) ||
+            wcscmp(g_dlQueue[i].url, itemUrl) == 0) {
+            alreadyPending = TRUE;
         }
     }
-    return DefWindowProcW(hWnd, msg, wParam, lParam);
+    if (alreadyPending) {
+        LeaveCriticalSection(&g_searchCs);
+        return TRUE;
+    }
+    if (g_dlQueueCount >= SEARCH_DL_QUEUE_MAX) {
+        LeaveCriticalSection(&g_searchCs);
+        return FALSE;
+    }
+
+    SearchDlQueueItem *q = &g_dlQueue[g_dlQueueCount++];
+    memset(q, 0, sizeof(*q));
+    wcsncpy(q->id, itemId, 63);
+    wcsncpy(q->url, itemUrl, 511);
+    wcsncpy(q->title, itemTitle, 255);
+    wcsncpy(q->folder, g_downloadFolder, MAX_PATH - 1);
+
+    DlState curState = DlControl_GetState(&g_dlCtrl);
+    BOOL needStart = (curState != DL_STATE_PAUSED && InterlockedCompareExchange(&g_isDownloading, 1, 0) == 0);
+    if (needStart) {
+        if (g_dlThreadHandle) {
+            CloseHandle(g_dlThreadHandle);
+            g_dlThreadHandle = NULL;
+        }
+        InterlockedExchange(&g_dlCancelAll, 0);
+        DlControl_Begin(&g_dlCtrl);
+        wcsncpy(g_activeDlId, q->id, 63);
+        wcsncpy(g_activeDlTitle, q->title, 255);
+        InterlockedExchange(&g_downloadingIdx, index);
+        InterlockedExchange(&g_downloadPct, 1);
+
+        HANDLE hT = CreateThread(NULL, 0, EmbeddedDownloadThread, NULL, 0, NULL);
+        if (!hT) {
+            g_dlQueueCount--;
+            g_activeDlId[0] = L'\0';
+            g_activeDlTitle[0] = L'\0';
+            InterlockedExchange(&g_downloadingIdx, -1);
+            InterlockedExchange(&g_downloadPct, -1);
+            InterlockedExchange(&g_isDownloading, 0);
+            DlControl_Complete(&g_dlCtrl);
+            LeaveCriticalSection(&g_searchCs);
+            return FALSE;
+        }
+        g_dlThreadHandle = hT;
+    } else if (q->id[0] && !g_dlTestHook) {
+        Innertube_PrefetchAsync(q->id);
+    }
+    LeaveCriticalSection(&g_searchCs);
+
+    if (needStart && g_hNotifyWnd && IsWindow(g_hNotifyWnd)) {
+        int pct = (int)InterlockedCompareExchange(&g_downloadPct, 0, 0);
+        PostMessageW(g_hNotifyWnd, WM_APP_SINGLE_DL_PROGRESS, (WPARAM)(pct > 0 ? pct : 1), 0);
+    }
+    return TRUE;
 }
 
-void Search_ShowDialog(HWND hParentWnd, const wchar_t *downloadFolder) {
-    if (g_hDlg && IsWindow(g_hDlg)) {
-        if (IsIconic(g_hDlg)) ShowWindow(g_hDlg, SW_RESTORE);
-        SetForegroundWindow(g_hDlg);
+void SearchEngine_CancelDownloads(void) {
+    InterlockedExchange(&g_dlCancelAll, 1);
+    if (!g_searchCsReady) {
+        DlControl_Cancel(&g_dlCtrl);
+        InterlockedExchange(&g_isDownloading, 0);
         return;
     }
 
-    g_hParent = hParentWnd;
+    EnterCriticalSection(&g_searchCs);
+    DlState st = DlControl_GetState(&g_dlCtrl);
+    BOOL hadWork = (st == DL_STATE_DOWNLOADING || st == DL_STATE_PAUSED ||
+                    g_hasActiveItem || g_dlQueueCount > 0 || g_dlThreadHandle != NULL);
+    DlControl_Cancel(&g_dlCtrl);
+    g_dlQueueCount = 0;
+    g_hasActiveItem = FALSE;
+    memset(&g_activeItem, 0, sizeof(g_activeItem));
+    g_activeDlId[0] = L'\0';
+    g_activeDlTitle[0] = L'\0';
+    InterlockedExchange(&g_downloadingIdx, -1);
+    InterlockedExchange(&g_downloadPct, -1);
+    InterlockedExchange(&g_isDownloading, 0);
+    HANDLE hWait = g_dlThreadHandle;
+    g_dlThreadHandle = NULL;
+    LeaveCriticalSection(&g_searchCs);
 
-    if (downloadFolder && downloadFolder[0]) {
-        wcsncpy(g_downloadFolder, downloadFolder, MAX_PATH - 1);
-        g_downloadFolder[MAX_PATH - 1] = L'\0';
-    } else {
-        GetCurrentDirectoryW(MAX_PATH, g_downloadFolder);
+    if (hWait) {
+        WaitForSingleObject(hWait, 3000);
+        CloseHandle(hWait);
     }
-
-    HINSTANCE hInst = GetModuleHandleW(NULL);
-    static BOOL s_classRegistered = FALSE;
-    static HICON s_hMainIcon = NULL;
-    static HICON s_hSmallIcon = NULL;
-
-    if (!s_classRegistered) {
-        s_hMainIcon = LoadIconW(hInst, MAKEINTRESOURCEW(1));
-        s_hSmallIcon = (HICON)LoadImageW(hInst, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR);
-
-        WNDCLASSEXW wc;
-        memset(&wc, 0, sizeof(wc));
-        wc.cbSize = sizeof(WNDCLASSEXW);
-        wc.style = CS_HREDRAW | CS_VREDRAW;
-        wc.lpfnWndProc = SearchWndProc;
-        wc.hInstance = hInst;
-        wc.hIcon = s_hMainIcon ? s_hMainIcon : LoadIcon(NULL, IDI_APPLICATION);
-        wc.hIconSm = s_hSmallIcon ? s_hSmallIcon : wc.hIcon;
-        wc.hCursor = LoadCursor(NULL, IDC_ARROW);
-        wc.hbrBackground = NULL;
-        wc.lpszClassName = L"AurnsSearchWindow";
-        RegisterClassExW(&wc);
-        s_classRegistered = TRUE;
+    if (!hadWork) {
+        DlControl_Complete(&g_dlCtrl);
     }
-
-    RECT rcParent;
-    GetWindowRect(hParentWnd, &rcParent);
-    int x = rcParent.left + 24;
-    int y = rcParent.top + 24;
-
-    int screenDpi = GetSearchWindowDpi(hParentWnd);
-    int dlgW = MulDiv(820, screenDpi, 96);
-    int dlgH = MulDiv(530, screenDpi, 96);
-
-    g_hDlg = CreateWindowExW(
-        0,
-        L"AurnsSearchWindow",
-        L"\u039BURNS \u2022 M\u00FCzik Ara ve \u0130ndir",
-        WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_VISIBLE,
-        x, y, dlgW, dlgH,
-        hParentWnd, NULL, hInst, NULL
-    );
-
-    if (s_hMainIcon) SendMessageW(g_hDlg, WM_SETICON, ICON_BIG, (LPARAM)s_hMainIcon);
-    if (s_hSmallIcon) SendMessageW(g_hDlg, WM_SETICON, ICON_SMALL, (LPARAM)s_hSmallIcon);
 }
 
-void Search_ShowDialogWithQuery(HWND hParentWnd, const wchar_t *downloadFolder, const wchar_t *initialQuery) {
-    Search_ShowDialog(hParentWnd, downloadFolder);
-    if (initialQuery && initialQuery[0] && g_hDlg && IsWindow(g_hDlg) && g_hEditQuery) {
-        SetWindowTextW(g_hEditQuery, initialQuery);
-        PostMessageW(g_hDlg, WM_COMMAND, MAKEWPARAM(IDC_SEARCH_BTN, BN_CLICKED), (LPARAM)g_hBtnSearch);
+BOOL SearchEngine_IsDownloading(void) {
+    return InterlockedCompareExchange(&g_isDownloading, 0, 0) != 0;
+}
+
+int SearchEngine_GetDownloadPercent(void) {
+    return (int)InterlockedCompareExchange(&g_downloadPct, 0, 0);
+}
+
+int SearchEngine_GetDownloadingIndex(void) {
+    if (!g_searchCsReady || !SearchEngine_IsDownloading()) return -1;
+    EnterCriticalSection(&g_searchCs);
+    int idx = g_activeDlId[0] ? FindResultIndexByIdLocked(g_activeDlId) : -1;
+    LeaveCriticalSection(&g_searchCs);
+    return idx;
+}
+
+DlState SearchEngine_GetDownloadState(void) {
+    return DlControl_GetState(&g_dlCtrl);
+}
+
+BOOL SearchEngine_IsPaused(void) {
+    return (DlControl_GetState(&g_dlCtrl) == DL_STATE_PAUSED);
+}
+
+int SearchEngine_GetActiveDownloadIndex(void) {
+    if (!g_searchCsReady) return -1;
+    DlState st = DlControl_GetState(&g_dlCtrl);
+    if (st != DL_STATE_DOWNLOADING && st != DL_STATE_PAUSED) return -1;
+    EnterCriticalSection(&g_searchCs);
+    int idx = g_activeDlId[0] ? FindResultIndexByIdLocked(g_activeDlId) : -1;
+    LeaveCriticalSection(&g_searchCs);
+    return idx;
+}
+
+BOOL SearchEngine_PauseDownloads(void) {
+    if (!g_searchCsReady) return FALSE;
+    EnterCriticalSection(&g_searchCs);
+    if (DlControl_GetState(&g_dlCtrl) != DL_STATE_DOWNLOADING) {
+        LeaveCriticalSection(&g_searchCs);
+        return FALSE;
     }
+    DlControl_Pause(&g_dlCtrl);
+    InterlockedExchange(&g_isDownloading, 0);
+    HANDLE hWait = g_dlThreadHandle;
+    g_dlThreadHandle = NULL;
+    LeaveCriticalSection(&g_searchCs);
+
+    if (hWait) {
+        WaitForSingleObject(hWait, 3000);
+        CloseHandle(hWait);
+    }
+    return TRUE;
+}
+
+BOOL SearchEngine_ResumeDownloads(void) {
+    if (!g_searchCsReady) return FALSE;
+    EnterCriticalSection(&g_searchCs);
+    if (DlControl_GetState(&g_dlCtrl) != DL_STATE_PAUSED) {
+        LeaveCriticalSection(&g_searchCs);
+        return FALSE;
+    }
+    if (!g_hasActiveItem && g_dlQueueCount <= 0) {
+        DlControl_Complete(&g_dlCtrl);
+        LeaveCriticalSection(&g_searchCs);
+        return FALSE;
+    }
+    HANDLE oldT = g_dlThreadHandle;
+    g_dlThreadHandle = NULL;
+    LeaveCriticalSection(&g_searchCs);
+
+    if (oldT) {
+        WaitForSingleObject(oldT, 3000);
+        CloseHandle(oldT);
+    }
+
+    EnterCriticalSection(&g_searchCs);
+    if (DlControl_GetState(&g_dlCtrl) != DL_STATE_PAUSED || (!g_hasActiveItem && g_dlQueueCount <= 0)) {
+        LeaveCriticalSection(&g_searchCs);
+        return FALSE;
+    }
+    InterlockedExchange(&g_dlCancelAll, 0);
+    DlControl_Resume(&g_dlCtrl);
+    InterlockedExchange(&g_isDownloading, 1);
+    HANDLE hT = CreateThread(NULL, 0, EmbeddedDownloadThread, NULL, 0, NULL);
+    if (!hT) {
+        DlControl_Pause(&g_dlCtrl);
+        InterlockedExchange(&g_isDownloading, 0);
+        LeaveCriticalSection(&g_searchCs);
+        return FALSE;
+    }
+    g_dlThreadHandle = hT;
+    LeaveCriticalSection(&g_searchCs);
+    return TRUE;
+}
+
+void SearchEngine_SetDownloadHookForTest(SearchDownloadHookFn fn) {
+    if (g_searchCsReady) {
+        EnterCriticalSection(&g_searchCs);
+        g_dlTestHook = fn;
+        LeaveCriticalSection(&g_searchCs);
+    } else {
+        g_dlTestHook = fn;
+    }
+}
+
+void SearchEngine_SetResultsForTest(const SearchEngineItem *items, int count) {
+    if (!g_searchCsReady) return;
+    EnterCriticalSection(&g_searchCs);
+    FreeResultsLocked();
+    if (items && count > 0) {
+        for (int i = 0; i < count && g_resultCount < SEARCH_MAX_RESULTS; i++) {
+            g_results[g_resultCount] = items[i];
+            g_results[g_resultCount].thumbBytes = NULL;
+            g_results[g_resultCount].thumbSize = 0;
+            g_resultCount++;
+        }
+    }
+    LeaveCriticalSection(&g_searchCs);
+}
+
+int SearchEngine_GetQueueCount(void) {
+    if (!g_searchCsReady) return 0;
+    EnterCriticalSection(&g_searchCs);
+    int n = g_dlQueueCount;
+    LeaveCriticalSection(&g_searchCs);
+    return n;
+}
+
+BOOL SearchEngine_IsIndexQueued(int index) {
+    if (!g_searchCsReady || index < 0) return FALSE;
+    EnterCriticalSection(&g_searchCs);
+    BOOL found = FALSE;
+    if (index < g_resultCount) {
+        const wchar_t *id = g_results[index].id;
+        const wchar_t *url = g_results[index].url;
+        for (int i = 0; i < g_dlQueueCount; i++) {
+            if ((id[0] && wcscmp(g_dlQueue[i].id, id) == 0) ||
+                (url[0] && wcscmp(g_dlQueue[i].url, url) == 0)) {
+                found = TRUE;
+                break;
+            }
+        }
+    }
+    LeaveCriticalSection(&g_searchCs);
+    return found;
+}
+
+typedef struct {
+    wchar_t ytId[64];
+    HWND    hNotifyWnd;
+} SinglePlayThumbParam;
+
+static DWORD WINAPI SinglePlayThumbThread(LPVOID param) {
+    SinglePlayThumbParam *sp = (SinglePlayThumbParam*)param;
+    if (!sp) return 0;
+
+    BYTE *bytes = NULL;
+    DWORD size = 0;
+    HINTERNET hSession = WinHttpOpen(L"Aurns/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!hSession) {
+        hSession = WinHttpOpen(L"Aurns/1.0", WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    }
+    if (hSession) {
+        WinHttpSetTimeouts(hSession, 4000, 4000, 6000, 8000);
+        HINTERNET hConnect = WinHttpConnect(hSession, L"i.ytimg.com", INTERNET_DEFAULT_HTTPS_PORT, 0);
+        if (hConnect) {
+            FetchYouTubeThumbWithSession(hConnect, sp->ytId, &bytes, &size);
+            WinHttpCloseHandle(hConnect);
+        }
+        WinHttpCloseHandle(hSession);
+    }
+
+    if (bytes && size > 0 && sp->hNotifyWnd && IsWindow(sp->hNotifyWnd)) {
+        wchar_t *idCopy = (wchar_t*)calloc(64, sizeof(wchar_t));
+        SearchThumbPayload *payload = (SearchThumbPayload*)calloc(1, sizeof(SearchThumbPayload));
+        if (idCopy && payload) {
+            wcsncpy(idCopy, sp->ytId, 63);
+            payload->bytes = bytes;
+            payload->size  = size;
+            if (!PostMessageW(sp->hNotifyWnd, WM_APP_PLAYING_THUMB_READY, (WPARAM)idCopy, (LPARAM)payload)) {
+                free(idCopy);
+                free(payload);
+                free(bytes);
+            }
+        } else {
+            if (idCopy) free(idCopy);
+            if (payload) free(payload);
+            free(bytes);
+        }
+    } else if (bytes) {
+        free(bytes);
+    }
+    free(sp);
+    return 0;
+}
+
+void SearchEngine_FetchSingleThumbAsync(const wchar_t *ytId, HWND hNotifyWnd) {
+    if (!ytId || !ytId[0] || !hNotifyWnd || !IsWindow(hNotifyWnd)) return;
+    SinglePlayThumbParam *sp = (SinglePlayThumbParam*)calloc(1, sizeof(SinglePlayThumbParam));
+    if (!sp) return;
+    wcsncpy(sp->ytId, ytId, 63);
+    sp->hNotifyWnd = hNotifyWnd;
+    HANDLE hT = CreateThread(NULL, 0, SinglePlayThumbThread, sp, 0, NULL);
+    if (hT) CloseHandle(hT);
+    else free(sp);
 }

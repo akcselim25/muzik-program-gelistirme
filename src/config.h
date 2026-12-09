@@ -9,6 +9,11 @@ typedef struct {
     int shuffle;
     int repeat;
     int jamKeepDownloads;
+    int lightTheme;
+    int sidebarCollapsed;
+    wchar_t syncCode[16];
+    int syncAutoDownload;
+    LONGLONG syncPairedAt;
 } AppConfig;
 
 void Config_Load(AppConfig *cfg, const wchar_t *configPath);

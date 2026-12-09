@@ -4,13 +4,14 @@ import android.content.Context
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Environment
+import android.os.Looper
 import android.os.PowerManager
+import com.aurns.player.data.MusicScanner
+import com.aurns.player.data.Track
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import org.json.JSONArray
-import org.json.JSONObject
 import java.io.DataInputStream
 import java.io.File
 import java.io.OutputStream
@@ -28,7 +29,8 @@ data class FriendItem(
     val isOnline: Boolean = false,
     val isPlaying: Boolean = false,
     val currentTrack: String = "Çevrimdışı",
-    val lastSeenTimestamp: Long = 0L
+    val lastSeenTimestamp: Long = 0L,
+    val jamPref: Int = SocialPreferences.DEFAULT_JAM_PREF
 )
 
 data class FriendRequest(
@@ -44,6 +46,7 @@ data class JamMember(
 data class JamRoomState(
     val isActive: Boolean = false,
     val isInviting: Boolean = false,
+    val isHost: Boolean = false,
     val hasIncomingInvite: Boolean = false,
     val inviterTag: String = "",
     val inviterName: String = "",
@@ -63,6 +66,9 @@ data class JamRoomState(
     val totalParticipantCount: Int
         get() = members.size + 1
 
+    val roomDisplayCode: String
+        get() = FriendsProtocol.formatRoomDisplayCode(jamId)
+
     fun isFriendInRoom(friendTag: String): Boolean {
         if (!isActive && !isInviting) return false
         if (members.any { FriendsManager.sameUserTag(it.tag, friendTag) }) return true
@@ -71,11 +77,12 @@ data class JamRoomState(
     }
 
     fun formatHeadline(): String {
+        val codeBadge = if (roomDisplayCode.isNotBlank()) "[$roomDisplayCode] " else ""
         if (isInviting && !isActive) {
             return if (outgoingInviteCount > 1) {
-                "🎧 JAM ODASI KURULUYOR • $outgoingInviteCount kişiye davet gönderildi"
+                "🎧 JAM ${codeBadge}KURULUYOR • $outgoingInviteCount kişiye davet gönderildi"
             } else {
-                "🎧 JAM DAVETİ BEKLENİYOR • ${lastInvitedName.ifBlank { lastInvitedTag }}"
+                "🎧 JAM ${codeBadge}DAVETİ BEKLENİYOR • ${lastInvitedName.ifBlank { lastInvitedTag }}"
             }
         }
         val namesPreview = buildList {
@@ -83,64 +90,29 @@ data class JamRoomState(
             members.take(3).forEach { add(it.name.ifBlank { it.tag }) }
         }.joinToString(", ")
         val extra = if (members.size > 3) " +${members.size - 3}" else ""
-        return "🎧 CANLI JAM ODASI ($totalParticipantCount Kişi) • $namesPreview$extra"
+        return "🎧 CANLI JAM $codeBadge($totalParticipantCount Kişi) • $namesPreview$extra"
     }
+}
+
+data class DeviceSyncState(
+    val syncCode: String = "",
+    val autoDownload: Boolean = true,
+    val partnerLabel: String = ""
+) {
+    val isPaired: Boolean get() = syncCode.isNotBlank()
 }
 
 class FriendsManager(private val context: Context) {
 
     companion object {
         private const val DEDUP_SLOTS = 32
-        private const val DEDUP_WINDOW_MS = 900L
+        private const val DEDUP_WINDOW_MS = 450L
 
-        // Windows src/network.c Network_TagToTopicKeyW ile %100 birebir Türkçe->ASCII katlama!
-        fun tagToTopicKey(tag: String): String {
-            if (tag.isBlank()) return ""
-            val sb = StringBuilder(tag.length)
-            for (ch in tag) {
-                val mapped: Char = when (ch) {
-                    'ı', 'İ', 'I', 'i' -> 'i'
-                    'ş', 'Ş', 's', 'S' -> 's'
-                    'ğ', 'Ğ', 'g', 'G' -> 'g'
-                    'ü', 'Ü', 'u', 'U' -> 'u'
-                    'ö', 'Ö', 'o', 'O' -> 'o'
-                    'ç', 'Ç', 'c', 'C' -> 'c'
-                    in 'A'..'Z' -> (ch.code - 'A'.code + 'a'.code).toChar()
-                    in 'a'..'z', in '0'..'9', '-', '_' -> ch
-                    else -> '_'
-                }
-                sb.append(mapped)
-            }
-            return sb.toString()
-        }
+        fun tagToTopicKey(tag: String): String = FriendsProtocol.tagToTopicKey(tag)
 
-        // Windows src/network.c Network_ExtractTagIdW ile %100 birebir sabit #numara çıkarıcı!
-        fun extractTagId(tag: String): String {
-            if (tag.isBlank()) return ""
-            val hashIdx = tag.indexOf('#')
-            val src = if (hashIdx >= 0) tag.substring(hashIdx + 1) else tag
-            val sb = StringBuilder(8)
-            for (ch in src) {
-                if (ch in '0'..'9') {
-                    sb.append(ch)
-                    if (sb.length >= 12) break
-                } else if (sb.isNotEmpty()) {
-                    break
-                }
-            }
-            return sb.toString()
-        }
+        fun extractTagId(tag: String): String = FriendsProtocol.extractTagId(tag)
 
-        // Windows src/friends.c Friends_SameUserTag ile %100 birebir: isim değişse de #numara aynıysa aynı kişidir!
-        fun sameUserTag(tagA: String, tagB: String): Boolean {
-            if (tagA.isBlank() || tagB.isBlank()) return false
-            val idA = extractTagId(tagA)
-            val idB = extractTagId(tagB)
-            if (idA.length >= 3 && idB.length >= 3) {
-                return idA == idB
-            }
-            return tagToTopicKey(tagA) == tagToTopicKey(tagB)
-        }
+        fun sameUserTag(tagA: String, tagB: String): Boolean = FriendsProtocol.sameUserTag(tagA, tagB)
     }
 
     private class BrokerConn(val host: String, val slotIndex: Int) {
@@ -155,6 +127,9 @@ class FriendsManager(private val context: Context) {
     )
 
     private val prefs = context.getSharedPreferences("aurns_friends_prefs", Context.MODE_PRIVATE)
+    private val socialStore = SocialPreferencesStore(context)
+    private val jamPrefsLock = Any()
+    private val jamPrefsMap = LinkedHashMap<String, Int>()
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val packetIdGen = AtomicInteger(1)
 
@@ -183,6 +158,20 @@ class FriendsManager(private val context: Context) {
     private val _isConnected = MutableStateFlow(false)
     val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
 
+    private val _deviceSyncState = MutableStateFlow(DeviceSyncState())
+    val deviceSyncState: StateFlow<DeviceSyncState> = _deviceSyncState.asStateFlow()
+    var onDeviceSyncTracksReceived: ((List<Pair<String, String>>) -> Unit)? = null
+
+    private val syncLock = Any()
+    private var syncPairedAtSec: Long = 0L
+    private var syncInitialEnabled: Boolean = false
+    private var syncPublishedFullChunks: Int = 0
+    private val syncOutLog = ArrayList<FriendsProtocol.DeviceSyncWireEntry>()
+    private val syncSeenYtIds = LinkedHashSet<String>()
+    private val syncLastFullItems = ArrayList<FriendsProtocol.DeviceSyncFullItem>()
+    @Volatile private var lastPeerSyncTopic: String = ""
+    @Volatile private var lastPeerSyncPayload: String = ""
+
     @Volatile private var isRunning = false
     private val subscribedTopics = Collections.synchronizedSet(LinkedHashSet<String>())
 
@@ -205,17 +194,14 @@ class FriendsManager(private val context: Context) {
 
     init {
         loadFromPrefs()
+        loadDeviceSyncFromPrefs()
         startDualBrokerNetwork()
         startKeepAliveAndTimeoutLoop()
     }
 
-    private fun sanitizeField(s: String): String {
-        return s.replace('|', '-').replace('\r', '-').replace('\n', '-')
-    }
+    private fun sanitizeField(s: String): String = FriendsProtocol.sanitizeField(s)
 
-    private fun sanitizeTopic(topic: String): String {
-        return topic.replace('#', '_').replace('+', '_')
-    }
+    private fun sanitizeTopic(topic: String): String = FriendsProtocol.sanitizeTopic(topic)
 
     private fun cleanDisplayName(raw: String): String {
         val sb = StringBuilder(24)
@@ -342,65 +328,16 @@ class FriendsManager(private val context: Context) {
         _myTag.value = fullTag
         persistIdentityEverywhere(myFixedId, resolvedName, fullTag)
 
-        var friendsJson = prefs.getString("friends_json", "[]") ?: "[]"
-        var pendingJson = prefs.getString("pending_json", "[]") ?: "[]"
-
-        // Eğer SharedPreferences boşsa (uygulama yeni kurulduysa / güncellendiyse), önce dahili sonra harici yedekten kurtar!
-        if (friendsJson == "[]" || pendingJson == "[]") {
-            try {
-                val intFile = File(context.filesDir, "aurns_friends.json")
-                if (intFile.exists()) {
-                    val root = JSONObject(intFile.readText())
-                    if (friendsJson == "[]") {
-                        friendsJson = root.optJSONArray("friends")?.toString() ?: "[]"
-                    }
-                    if (pendingJson == "[]") {
-                        pendingJson = root.optJSONArray("pending")?.toString() ?: "[]"
-                    }
-                }
-            } catch (_: Exception) {}
-
-            try {
-                val extFile = getExternalFriendsBackupFile()
-                if (extFile != null && extFile.exists()) {
-                    val root = JSONObject(extFile.readText())
-                    if (friendsJson == "[]") {
-                        friendsJson = root.optJSONArray("friends")?.toString() ?: "[]"
-                    }
-                    if (pendingJson == "[]") {
-                        pendingJson = root.optJSONArray("pending")?.toString() ?: "[]"
-                    }
-                }
-            } catch (_: Exception) {}
+        val loaded = socialStore.loadAll(
+            internalFile = File(context.filesDir, "aurns_friends.json"),
+            externalFile = getExternalFriendsBackupFile()
+        )
+        synchronized(jamPrefsLock) {
+            jamPrefsMap.clear()
+            jamPrefsMap.putAll(loaded.jamPrefsMap)
         }
-
-        val fList = mutableListOf<FriendItem>()
-        try {
-            val arr = JSONArray(friendsJson)
-            for (i in 0 until arr.length()) {
-                val obj = arr.getJSONObject(i)
-                val t = obj.optString("tag", "").trim()
-                val n = obj.optString("name", "").trim()
-                if (t.isNotBlank() && fList.none { sameUserTag(it.tag, t) }) {
-                    fList.add(FriendItem(tag = t, name = n.ifBlank { t }))
-                }
-            }
-        } catch (_: Exception) {}
-        _friends.value = fList
-
-        val pList = mutableListOf<FriendRequest>()
-        try {
-            val arr = JSONArray(pendingJson)
-            for (i in 0 until arr.length()) {
-                val obj = arr.getJSONObject(i)
-                val t = obj.optString("tag", "").trim()
-                val n = obj.optString("name", "").trim()
-                if (t.isNotBlank() && pList.none { sameUserTag(it.tag, t) }) {
-                    pList.add(FriendRequest(tag = t, name = n.ifBlank { t }))
-                }
-            }
-        } catch (_: Exception) {}
-        _pendingRequests.value = pList
+        _friends.value = loaded.friends
+        _pendingRequests.value = loaded.pending
     }
 
     fun updateMyName(newName: String) {
@@ -428,11 +365,12 @@ class FriendsManager(private val context: Context) {
             publishMyDirectoryRecord()
             val namePayload = "NAME_CHG|$newTag|$clean"
             val pongPayload = "PONG|$newTag|$clean|${if (localIsPlaying) 1 else 0}|${sanitizeField(localTrackTitle)}"
+            val myId = myFixedId.ifBlank { extractTagId(newTag) }.ifBlank { "0" }
             for (f in _friends.value) {
                 val fId = extractTagId(f.tag)
                 if (fId.isNotBlank()) {
                     publishAll("seloplayer/id/$fId", namePayload, retain = false)
-                    publishAll("seloplayer/mbox/$fId", namePayload, retain = true)
+                    publishAll("seloplayer/mbox/$fId/name_$myId", namePayload, retain = true)
                 }
                 publishToPeerSync(f.tag, pongPayload)
             }
@@ -441,39 +379,21 @@ class FriendsManager(private val context: Context) {
     }
 
     private fun saveFriendsToPrefs() {
-        val fArr = JSONArray()
-        for (f in _friends.value) {
-            fArr.put(JSONObject().apply {
-                put("tag", f.tag)
-                put("name", f.name)
-            })
-        }
-        val pArr = JSONArray()
-        for (p in _pendingRequests.value) {
-            pArr.put(JSONObject().apply {
-                put("tag", p.tag)
-                put("name", p.name)
-            })
-        }
-
-        val fStr = fArr.toString()
-        val pStr = pArr.toString()
-
-        prefs.edit()
-            .putString("friends_json", fStr)
-            .putString("pending_json", pStr)
-            .commit()
-
-        // Uygulama silinse dahi arkadaşlar ASLA kaybolmasın: hem dahili filesDir hem harici Music/Aurns klasörüne yedekle!
-        try {
-            val root = JSONObject().apply {
-                put("friends", fArr)
-                put("pending", pArr)
+        val friendsSnap = _friends.value
+        val pendingSnap = _pendingRequests.value
+        val mapSnap = synchronized(jamPrefsLock) {
+            for (f in friendsSnap) {
+                SocialPreferences.putJamPrefInMap(jamPrefsMap, f.tag, f.jamPref)
             }
-            val jsonStr = root.toString()
-            File(context.filesDir, "aurns_friends.json").writeText(jsonStr)
-            getExternalFriendsBackupFile()?.writeText(jsonStr)
-        } catch (_: Exception) {}
+            LinkedHashMap(jamPrefsMap)
+        }
+        socialStore.saveAll(
+            friends = friendsSnap,
+            pending = pendingSnap,
+            jamPrefsMap = mapSnap,
+            internalFile = File(context.filesDir, "aurns_friends.json"),
+            externalFile = getExternalFriendsBackupFile()
+        )
     }
 
     private fun roomTopic(jamId: String): String = "seloplayer/jam/$jamId"
@@ -513,11 +433,20 @@ class FriendsManager(private val context: Context) {
         } catch (_: Exception) {}
     }
 
+    private fun markBrokerBroken(b: BrokerConn) {
+        b.connected = false
+        try { b.socket?.close() } catch (_: Exception) {}
+        b.socket = null
+        b.output = null
+        _isConnected.value = brokers.any { it.connected }
+    }
+
     private fun subscribeMyCoreChannels() {
         val id = myFixedId.ifBlank { extractTagId(_myTag.value) }
         if (id.isNotBlank()) {
             subscribedTopics.add("seloplayer/id/$id")
             subscribedTopics.add("seloplayer/mbox/$id")
+            subscribedTopics.add("seloplayer/mbox/$id/+")
         }
         val myKey = tagToTopicKey(_myTag.value)
         if (myKey.isNotBlank()) {
@@ -529,12 +458,19 @@ class FriendsManager(private val context: Context) {
                 subscribedTopics.add("seloplayer/reg/$fId")
             }
         }
+        if (isMainUiThread()) {
+            scope.launch { subscribeMyCoreChannels() }
+            return
+        }
 
         val topicsSnap = synchronized(subscribedTopics) { subscribedTopics.toList() }
         for (b in brokers) {
             if (b.connected) {
                 for (t in topicsSnap) {
-                    sendMqttSubscribe(b.output, t)
+                    if (!sendMqttSubscribe(b.output, t)) {
+                        markBrokerBroken(b)
+                        break
+                    }
                 }
             }
         }
@@ -554,27 +490,44 @@ class FriendsManager(private val context: Context) {
         if (id.isNotBlank()) {
             if (topic.equals("seloplayer/id/$id", ignoreCase = true)) return true
             if (topic.equals("seloplayer/mbox/$id", ignoreCase = true)) return true
+            if (topic.startsWith("seloplayer/mbox/$id/", ignoreCase = true)) return true
         }
         val myKey = tagToTopicKey(_myTag.value)
         if (myKey.isNotBlank() && topic.equals("seloplayer/u/$myKey", ignoreCase = true)) return true
         return false
     }
 
-    private fun subscribeTopic(topic: String) {
-        if (topic.isBlank()) return
+    private fun isMainUiThread(): Boolean = Looper.myLooper() == Looper.getMainLooper()
+
+    private fun subscribeTopic(topic: String): Boolean {
+        if (topic.isBlank()) return false
         val safe = sanitizeTopic(topic)
         subscribedTopics.add(safe)
+        if (isMainUiThread()) {
+            scope.launch { subscribeTopic(safe) }
+            return brokers.any { it.connected }
+        }
+        var anyOk = false
         for (b in brokers) {
             if (b.connected) {
-                sendMqttSubscribe(b.output, safe)
+                if (sendMqttSubscribe(b.output, safe)) {
+                    anyOk = true
+                } else {
+                    markBrokerBroken(b)
+                }
             }
         }
+        return anyOk
     }
 
     private fun unsubscribeTopic(topic: String) {
         if (topic.isBlank()) return
         val safe = sanitizeTopic(topic)
         subscribedTopics.remove(safe)
+        if (isMainUiThread()) {
+            scope.launch { unsubscribeTopic(safe) }
+            return
+        }
         for (b in brokers) {
             if (b.connected) {
                 sendMqttUnsubscribe(b.output, safe)
@@ -582,14 +535,24 @@ class FriendsManager(private val context: Context) {
         }
     }
 
-    private fun publishAll(topic: String, payload: String, retain: Boolean = false) {
-        if (topic.isBlank()) return
+    private fun publishAll(topic: String, payload: String, retain: Boolean = false): Boolean {
+        if (topic.isBlank()) return false
         val safe = sanitizeTopic(topic)
+        if (isMainUiThread()) {
+            scope.launch { publishAll(safe, payload, retain) }
+            return brokers.any { it.connected }
+        }
+        var anyOk = false
         for (b in brokers) {
             if (b.connected) {
-                sendMqttPublish(b.output, safe, payload, retain)
+                if (sendMqttPublish(b.output, safe, payload, retain)) {
+                    anyOk = true
+                } else {
+                    markBrokerBroken(b)
+                }
             }
         }
+        return anyOk
     }
 
     private fun hashMessage(topic: String, payload: String): Long {
@@ -625,12 +588,12 @@ class FriendsManager(private val context: Context) {
     }
 
     private fun connectBrokerSocket(host: String): Socket {
-        // 1. Önce TLS 8883 dene (Mobil operatör 1883 port engellerini ve CGNAT filtrelerini %100 aşar)
+        // 1. Önce TLS 8883 dene (Mobil operatör 1883 port engellerini %100 aşar)
         try {
             val ssl = SSLSocketFactory.getDefault().createSocket() as SSLSocket
             ssl.tcpNoDelay = true
-            ssl.connect(InetSocketAddress(host, 8883), 3500)
-            ssl.soTimeout = 4500
+            ssl.soTimeout = 2500
+            ssl.connect(InetSocketAddress(host, 8883), 2400)
             ssl.startHandshake()
             return ssl
         } catch (_: Exception) {}
@@ -638,7 +601,7 @@ class FriendsManager(private val context: Context) {
         // 2. Yedek olarak standart TCP 1883 dene
         val tcp = Socket()
         tcp.tcpNoDelay = true
-        tcp.connect(InetSocketAddress(host, 1883), 4000)
+        tcp.connect(InetSocketAddress(host, 1883), 3000)
         return tcp
     }
 
@@ -671,34 +634,49 @@ class FriendsManager(private val context: Context) {
                     throw IllegalStateException("MQTT CONNACK reddedildi")
                 }
 
+                val id = myFixedId.ifBlank { extractTagId(_myTag.value) }
+                if (id.isNotBlank()) {
+                    subscribedTopics.add("seloplayer/id/$id")
+                    subscribedTopics.add("seloplayer/mbox/$id")
+                    subscribedTopics.add("seloplayer/mbox/$id/+")
+                }
+                val myKey = tagToTopicKey(_myTag.value)
+                if (myKey.isNotBlank()) {
+                    subscribedTopics.add("seloplayer/u/$myKey")
+                }
+                val activeSyncCode = _deviceSyncState.value.syncCode
+                if (activeSyncCode.isNotBlank()) {
+                    subscribedTopics.add(FriendsProtocol.deviceSyncWildcardTopic(activeSyncCode))
+                    if (syncInitialEnabled) {
+                        subscribedTopics.add(FriendsProtocol.deviceSyncFullWildcardTopic(activeSyncCode))
+                    }
+                }
+
+                val topicsSnapshot = synchronized(subscribedTopics) { subscribedTopics.toList() }
+                for (t in topicsSnapshot) {
+                    if (!sendMqttSubscribe(out, t)) {
+                        throw IllegalStateException("MQTT SUBSCRIBE başarısız: $t")
+                    }
+                }
+
+                // Çekirdek abonelikler yazıldıktan SONRA brokerı hazır işaretle ve dizini yenile
                 s.soTimeout = 45000
                 broker.socket = s
                 broker.output = out
                 broker.connected = true
                 _isConnected.value = brokers.any { it.connected }
 
-                val id = myFixedId.ifBlank { extractTagId(_myTag.value) }
-                if (id.isNotBlank()) {
-                    subscribedTopics.add("seloplayer/id/$id")
-                    subscribedTopics.add("seloplayer/mbox/$id")
-                }
-                val myKey = tagToTopicKey(_myTag.value)
-                if (myKey.isNotBlank()) {
-                    subscribedTopics.add("seloplayer/u/$myKey")
-                }
-
-                val topicsSnapshot = synchronized(subscribedTopics) { subscribedTopics.toList() }
-                for (t in topicsSnapshot) {
-                    sendMqttSubscribe(out, t)
-                }
-
-                // Bu broker üzerine kalıcı dizin kartımızı (RETAIN=1) yaz
                 if (id.isNotBlank()) {
                     val regPayload = "REG|${sanitizeField(_myTag.value)}|${sanitizeField(_myName.value)}"
                     sendMqttPublish(out, "seloplayer/reg/$id", regPayload, retain = true)
                 }
 
                 requestAllStatuses()
+                reannounceActiveJamRoom()
+                publishMyDeviceSyncFeedSync()
+                if (syncInitialEnabled) {
+                    publishMyFullLibraryChunksSync()
+                }
 
                 while (isRunning && s.isConnected && !s.isClosed) {
                     val header = inData.readUnsignedByte()
@@ -751,11 +729,16 @@ class FriendsManager(private val context: Context) {
         }
     }
 
+    @Volatile var isAppInBackground: Boolean = false
+
+    fun hasActiveSession(): Boolean = jamState.value.isActive || jamState.value.isInviting
+
     private fun startKeepAliveAndTimeoutLoop() {
         scope.launch {
             var tickCount = 0
             while (isActive) {
                 delay(5000)
+                if (isAppInBackground && !hasActiveSession()) continue
                 tickCount++
                 val now = System.currentTimeMillis()
 
@@ -770,7 +753,7 @@ class FriendsManager(private val context: Context) {
                                     out.flush()
                                 }
                             } catch (_: Exception) {
-                                try { b.socket?.close() } catch (_: Exception) {}
+                                markBrokerBroken(b)
                             }
                         }
                     }
@@ -789,12 +772,12 @@ class FriendsManager(private val context: Context) {
                     }
                 }
 
-                // Jam davet zaman aşımları (45 sn)
+                // Jam davet zaman aşımları (3 dk)
                 val st = _jamState.value
-                if (st.isInviting && !st.isActive && inviteSentAtMs > 0L && now - inviteSentAtMs > 45_000L) {
+                if (st.isInviting && !st.isActive && inviteSentAtMs > 0L && now - inviteSentAtMs > 180_000L) {
                     resetJamRoomInternal(unsub = true)
                 }
-                if (st.hasIncomingInvite && incomingInviteAtMs > 0L && now - incomingInviteAtMs > 45_000L) {
+                if (st.hasIncomingInvite && incomingInviteAtMs > 0L && now - incomingInviteAtMs > 180_000L) {
                     _jamState.value = _jamState.value.copy(
                         hasIncomingInvite = false,
                         pendingJamId = "",
@@ -861,6 +844,12 @@ class FriendsManager(private val context: Context) {
     private fun handleNetworkMessage(topic: String, payload: String) {
         if (topic.isBlank() || payload.isBlank()) return
 
+        // Cihaz Senkronizasyonu (PC <-> Telefon kalıcı retained akış)
+        if (topic.startsWith("aurns/sync/", ignoreCase = true)) {
+            handleDeviceSyncMessage(topic, payload)
+            return
+        }
+
         // 0. Dizin kaydı yanıtı: seloplayer/reg/<id> -> REG|realTag|realName
         if (topic.startsWith("seloplayer/reg/", ignoreCase = true)) {
             if (payload.startsWith("REG|")) {
@@ -883,11 +872,14 @@ class FriendsManager(private val context: Context) {
         val isRoom = activeRoomTopic.isNotBlank() && topic.equals(activeRoomTopic, ignoreCase = true)
         if (!isInbox && !isRoom) return
 
-        // Kalıcı posta kutusundan (mbox) okunduysa işledikten sonra temizle
+        // Kalıcı posta kutusundan (mbox veya /alt) okunduysa kaydettikten sonra temizle
         val id = myFixedId.ifBlank { extractTagId(myTagNow) }
-        if (id.isNotBlank() && topic.equals("seloplayer/mbox/$id", ignoreCase = true)) {
-            publishAll("seloplayer/mbox/$id", "", retain = true)
-        }
+        val clearMboxTopic = if (id.isNotBlank() &&
+            (topic.equals("seloplayer/mbox/$id", ignoreCase = true) ||
+                topic.startsWith("seloplayer/mbox/$id/", ignoreCase = true))
+        ) {
+            topic
+        } else ""
 
         val parts = payload.split("|")
         if (parts.isEmpty()) return
@@ -903,24 +895,35 @@ class FriendsManager(private val context: Context) {
                             updateFriendIdentity(fromTag, fromName)
                         }
                     }
+                    if (clearMboxTopic.isNotEmpty()) publishAll(clearMboxTopic, "", retain = true)
                     return
                 }
                 "REQ" -> {
                     if (parts.size >= 3) {
                         val fromTag = parts[1].trim()
                         val fromName = parts[2].trim()
-                        if (fromTag.isNotBlank() &&
-                            !sameUserTag(fromTag, myTagNow) &&
-                            _friends.value.none { sameUserTag(it.tag, fromTag) }
-                        ) {
-                            val cur = _pendingRequests.value.toMutableList()
-                            if (cur.none { sameUserTag(it.tag, fromTag) }) {
-                                cur.add(FriendRequest(fromTag, fromName.ifBlank { fromTag }))
-                                _pendingRequests.value = cur
-                                saveFriendsToPrefs()
+                        if (fromTag.isNotBlank() && !sameUserTag(fromTag, myTagNow)) {
+                            if (_friends.value.any { sameUserTag(it.tag, fromTag) }) {
+                                val accPayload = "ACC|${sanitizeField(myTagNow)}|${sanitizeField(_myName.value)}"
+                                publishToPeer(fromTag, accPayload)
+                                val accId = extractTagId(fromTag)
+                                val safeMyId = id.ifBlank { "0" }
+                                if (accId.isNotBlank()) {
+                                    scope.launch {
+                                        publishAll("seloplayer/mbox/$accId/acc_$safeMyId", accPayload, retain = true)
+                                    }
+                                }
+                            } else {
+                                val cur = _pendingRequests.value.toMutableList()
+                                if (cur.none { sameUserTag(it.tag, fromTag) }) {
+                                    cur.add(FriendRequest(fromTag, fromName.ifBlank { fromTag }))
+                                    _pendingRequests.value = cur
+                                    saveFriendsToPrefs()
+                                }
                             }
                         }
                     }
+                    if (clearMboxTopic.isNotEmpty()) publishAll(clearMboxTopic, "", retain = true)
                     return
                 }
                 "ACC" -> {
@@ -931,13 +934,15 @@ class FriendsManager(private val context: Context) {
                             val cur = _friends.value.toMutableList()
                             val existingIdx = cur.indexOfFirst { sameUserTag(it.tag, fromTag) }
                             if (existingIdx < 0) {
+                                val resolvedPref = getFriendJamPref(fromTag)
                                 cur.add(
                                     FriendItem(
                                         tag = fromTag,
                                         name = fromName.ifBlank { fromTag },
                                         isOnline = true,
                                         currentTrack = "Çevrimiçi",
-                                        lastSeenTimestamp = System.currentTimeMillis()
+                                        lastSeenTimestamp = System.currentTimeMillis(),
+                                        jamPref = resolvedPref
                                     )
                                 )
                                 _friends.value = cur
@@ -960,6 +965,7 @@ class FriendsManager(private val context: Context) {
                             sendPing(fromTag)
                         }
                     }
+                    if (clearMboxTopic.isNotEmpty()) publishAll(clearMboxTopic, "", retain = true)
                     return
                 }
                 "PING" -> {
@@ -1046,9 +1052,9 @@ class FriendsManager(private val context: Context) {
                         val herePayload = "JAM_HERE|${sanitizeField(myTagNow)}|${sanitizeField(_myName.value)}|$msgJamId"
                         publishToPeer(fromTag, herePayload)
                         publishToRoom(msgJamId, herePayload)
-                        if (!st.isDownloadingTrack) {
-                            onRemoteJamAskRequest?.invoke(fromTag)
-                        }
+                    }
+                    if (!st.isDownloadingTrack) {
+                        onRemoteJamAskRequest?.invoke(fromTag)
                     }
                 }
             }
@@ -1063,11 +1069,17 @@ class FriendsManager(private val context: Context) {
                     if ((!st.isActive && !st.isInviting) || st.jamId != msgJamId) return
                     if (fromTag.isBlank() || sameUserTag(fromTag, myTagNow)) return
 
-                    val (newMembers, _) = upsertMemberInList(st.members, fromTag, fromName)
+                    val (newMembers, isNew) = upsertMemberInList(st.members, fromTag, fromName)
+                    val newStatus = if (isNew && !st.isDownloadingTrack && lastStateSenderTag.isBlank()) {
+                        "Odaya bağlanıldı • Canlı senkron hazır"
+                    } else {
+                        st.syncStatus
+                    }
                     _jamState.value = st.copy(
                         isActive = true,
                         isInviting = false,
-                        members = newMembers
+                        members = newMembers,
+                        syncStatus = newStatus
                     )
                     updateJamLocks(keepAwake = true)
                 }
@@ -1080,7 +1092,7 @@ class FriendsManager(private val context: Context) {
                     val st = _jamState.value
                     if ((st.isActive || st.isInviting) && st.jamId == msgJamId) {
                         val newOutgoing = (st.outgoingInviteCount - 1).coerceAtLeast(0)
-                        if (st.isInviting && !st.isActive && st.members.isEmpty() && newOutgoing == 0) {
+                        if (st.members.isEmpty() && newOutgoing == 0 && ((st.isInviting && !st.isActive) || !st.isHost)) {
                             resetJamRoomInternal(unsub = true)
                         } else {
                             _jamState.value = st.copy(outgoingInviteCount = newOutgoing)
@@ -1102,8 +1114,13 @@ class FriendsManager(private val context: Context) {
                     if (sameUserTag(lastStateSenderTag, fromTag)) {
                         lastStateSenderTag = ""
                     }
-                    if (remaining.isEmpty() && st.outgoingInviteCount <= 0) {
+                    if (remaining.isEmpty() && st.outgoingInviteCount <= 0 && !st.isHost) {
                         resetJamRoomInternal(unsub = true)
+                    } else if (remaining.isEmpty() && st.isHost && !st.isDownloadingTrack) {
+                        _jamState.value = st.copy(
+                            members = remaining,
+                            syncStatus = "Katılımcı ayrıldı • Oda (${st.roomDisplayCode}) açık, kodla katılınabilir"
+                        )
                     } else {
                         _jamState.value = st.copy(members = remaining)
                     }
@@ -1116,9 +1133,10 @@ class FriendsManager(private val context: Context) {
                     val fromTag = parts[1].trim()
                     val msgJamId = parts[2].trim()
                     val st = _jamState.value
-                    if (st.isActive && st.jamId == msgJamId && fromTag.isNotBlank() && !sameUserTag(fromTag, myTagNow)) {
+                    if ((st.isActive || st.isInviting) && st.jamId == msgJamId && fromTag.isNotBlank() && !sameUserTag(fromTag, myTagNow)) {
                         val (newMembers, _) = upsertMemberInList(st.members, fromTag, null)
-                        _jamState.value = st.copy(members = newMembers)
+                        _jamState.value = st.copy(isActive = true, isInviting = false, members = newMembers)
+                        updateJamLocks(keepAwake = true)
                         if (!st.isDownloadingTrack) {
                             onRemoteJamAskRequest?.invoke(fromTag)
                         }
@@ -1245,7 +1263,7 @@ class FriendsManager(private val context: Context) {
 
     // ==================== KULLANICI ARAMA & ARKADAŞ EKLEME ====================
 
-    suspend fun checkUserAndSendRequest(targetTag: String): Result<String> {
+    fun validateTargetTag(targetTag: String): Result<String> {
         val raw = targetTag.trim().removePrefix("@").trim()
         val targetId = extractTagId(raw)
 
@@ -1265,11 +1283,24 @@ class FriendsManager(private val context: Context) {
         if (_friends.value.any { sameUserTag(it.tag, clean) }) {
             return Result.failure(Exception("Bu kullanıcı zaten arkadaş listenizde!"))
         }
+        return Result.success(clean)
+    }
 
+    suspend fun checkUserAndSendRequest(
+        targetTag: String,
+        jamPref: Int = SocialPreferences.DEFAULT_JAM_PREF
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val clean = validateTargetTag(targetTag).getOrElse { return@withContext Result.failure(it) }
+        val targetId = extractTagId(clean)
+
+        ensureNetworkRunning()
         var waitConnectMs = 0
-        while (!_isConnected.value && waitConnectMs < 2000) {
+        while (!_isConnected.value && waitConnectMs < 3500) {
             delay(100)
             waitConnectMs += 100
+        }
+        if (!_isConnected.value) {
+            return@withContext Result.failure(Exception("Ağ bağlantısı kurulamadı. İnterneti kontrol edip tekrar deneyin."))
         }
 
         val probeKey = targetId.ifBlank { tagToTopicKey(clean) }
@@ -1295,20 +1326,29 @@ class FriendsManager(private val context: Context) {
             val finalTargetId = extractTagId(finalTargetTag).ifBlank { targetId }
 
             if (sameUserTag(finalTargetTag, _myTag.value)) {
-                return Result.failure(Exception("Kendinize arkadaşlık isteği gönderemezsiniz!"))
+                return@withContext Result.failure(Exception("Kendinize arkadaşlık isteği gönderemezsiniz!"))
             }
             if (_friends.value.any { sameUserTag(it.tag, finalTargetTag) }) {
-                return Result.failure(Exception("Bu kullanıcı zaten arkadaş listenizde!"))
+                return@withContext Result.failure(Exception("Bu kullanıcı zaten arkadaş listenizde!"))
             }
 
-            // İsteği anlık ve kalıcı posta kutusuna (mbox) ilet (Windows src/friends.c ile %100 birebir)
+            // İsteği anlık + ayrıştırılmış kalıcı posta kutusuna (req_<myId> + geriye dönük mbox) ilet
             val reqPayload = "REQ|${sanitizeField(_myTag.value)}|${sanitizeField(_myName.value)}"
-            publishToPeerSync(finalTargetTag, reqPayload)
+            val myIdSafe = myFixedId.ifBlank { extractTagId(_myTag.value) }.ifBlank { "0" }
+            val sentPeer = publishToPeerSync(finalTargetTag, reqPayload)
+            var sentMbox = false
             if (finalTargetId.isNotBlank()) {
-                publishAll("seloplayer/mbox/$finalTargetId", reqPayload, retain = true)
+                val r1 = publishAll("seloplayer/mbox/$finalTargetId/req_$myIdSafe", reqPayload, retain = true)
+                val r2 = publishAll("seloplayer/mbox/$finalTargetId", reqPayload, retain = true)
+                sentMbox = r1 || r2
             }
 
-            return Result.success("✓ İstek başarıyla gönderildi!")
+            if (!sentPeer && !sentMbox) {
+                return@withContext Result.failure(Exception("İstek gönderilemedi, ağ bağlantısı koptu."))
+            }
+
+            setFriendJamPref(finalTargetTag, jamPref)
+            return@withContext Result.success("✓ İstek başarıyla gönderildi!")
         } finally {
             if (probeKey.isNotBlank()) {
                 pendingUserQueries.remove(probeKey)
@@ -1319,8 +1359,15 @@ class FriendsManager(private val context: Context) {
         }
     }
 
-    fun acceptFriendRequest(targetTag: String) {
+    fun acceptFriendRequest(
+        targetTag: String,
+        jamPref: Int = SocialPreferences.DEFAULT_JAM_PREF
+    ) {
         val req = _pendingRequests.value.firstOrNull { sameUserTag(it.tag, targetTag) } ?: return
+        val cleanPref = SocialPreferences.normalizeJamPref(jamPref)
+        synchronized(jamPrefsLock) {
+            SocialPreferences.putJamPrefInMap(jamPrefsMap, req.tag, cleanPref)
+        }
 
         val curF = _friends.value.toMutableList()
         if (curF.none { sameUserTag(it.tag, req.tag) }) {
@@ -1330,7 +1377,8 @@ class FriendsManager(private val context: Context) {
                     name = req.name,
                     isOnline = true,
                     currentTrack = "Çevrimiçi",
-                    lastSeenTimestamp = System.currentTimeMillis()
+                    lastSeenTimestamp = System.currentTimeMillis(),
+                    jamPref = cleanPref
                 )
             )
             _friends.value = curF
@@ -1344,9 +1392,10 @@ class FriendsManager(private val context: Context) {
         val payload = "ACC|${sanitizeField(_myTag.value)}|${sanitizeField(_myName.value)}"
         publishToPeer(req.tag, payload)
         val accId = extractTagId(req.tag)
+        val myIdSafe = myFixedId.ifBlank { extractTagId(_myTag.value) }.ifBlank { "0" }
         if (accId.isNotBlank()) {
             scope.launch {
-                publishAll("seloplayer/mbox/$accId", payload, retain = true)
+                publishAll("seloplayer/mbox/$accId/acc_$myIdSafe", payload, retain = true)
             }
         }
         sendPong(req.tag)
@@ -1364,8 +1413,45 @@ class FriendsManager(private val context: Context) {
         val curF = _friends.value.toMutableList()
         curF.removeAll { sameUserTag(it.tag, targetTag) }
         _friends.value = curF
+        synchronized(jamPrefsLock) {
+            SocialPreferences.removeJamPrefFromMap(jamPrefsMap, targetTag)
+        }
         saveFriendsToPrefs()
     }
+
+    fun setFriendJamPref(targetTag: String, jamPref: Int): Int {
+        val cleanPref = SocialPreferences.normalizeJamPref(jamPref)
+        synchronized(jamPrefsLock) {
+            SocialPreferences.putJamPrefInMap(jamPrefsMap, targetTag, cleanPref)
+        }
+        val curF = _friends.value.toMutableList()
+        var updatedFriend = false
+        for (i in curF.indices) {
+            if (sameUserTag(curF[i].tag, targetTag)) {
+                curF[i] = curF[i].copy(jamPref = cleanPref)
+                updatedFriend = true
+            }
+        }
+        if (updatedFriend) {
+            _friends.value = curF
+            saveFriendsToPrefs()
+        } else {
+            socialStore.setFriendJamPref(targetTag, cleanPref)
+        }
+        return cleanPref
+    }
+
+    fun getFriendJamPref(targetTag: String): Int {
+        if (targetTag.isBlank()) return SocialPreferences.DEFAULT_JAM_PREF
+        _friends.value.firstOrNull { sameUserTag(it.tag, targetTag) }?.let {
+            return SocialPreferences.normalizeJamPref(it.jamPref)
+        }
+        return synchronized(jamPrefsLock) {
+            SocialPreferences.getJamPrefFromMap(jamPrefsMap, targetTag, SocialPreferences.DEFAULT_JAM_PREF)
+        }
+    }
+
+    fun getLegacyKeepDownloadsFallback(): Boolean? = socialStore.readLegacyKeepDownloadsIfSet()
 
     fun requestAllStatuses() {
         for (f in _friends.value) {
@@ -1373,19 +1459,25 @@ class FriendsManager(private val context: Context) {
         }
     }
 
-    private fun publishToPeerSync(peerTag: String, payload: String) {
-        if (peerTag.isBlank()) return
+    private fun publishToPeerSync(peerTag: String, payload: String): Boolean {
+        if (peerTag.isBlank()) return false
+        var sentAny = false
         val peerId = extractTagId(peerTag)
         if (peerId.isNotBlank()) {
-            publishAll("seloplayer/id/$peerId", payload, retain = false)
+            if (publishAll("seloplayer/id/$peerId", payload, retain = false)) {
+                sentAny = true
+            }
         }
         val hashIdx = peerTag.indexOf('#')
         if (hashIdx != 0) {
             val key = tagToTopicKey(peerTag)
             if (key.isNotBlank()) {
-                publishAll("seloplayer/u/$key", payload, retain = false)
+                if (publishAll("seloplayer/u/$key", payload, retain = false)) {
+                    sentAny = true
+                }
             }
         }
+        return sentAny
     }
 
     private fun publishToPeer(peerTag: String, payload: String) {
@@ -1425,33 +1517,128 @@ class FriendsManager(private val context: Context) {
 
     // ==================== SINIRSIZ KİŞİLİK JAM KONTROLLERİ ====================
 
+    private fun ensureNetworkRunning() {
+        if (!isRunning) {
+            startDualBrokerNetwork()
+            startKeepAliveAndTimeoutLoop()
+        }
+    }
+
+    private fun publishRoomJoinAndAsk(jamId: String, includeAsk: Boolean) {
+        if (jamId.isBlank()) return
+        val topic = roomTopic(jamId)
+        val myTagClean = sanitizeField(_myTag.value)
+        val myNameClean = sanitizeField(_myName.value)
+        publishAll(topic, "JAM_JOIN|$myTagClean|$myNameClean|$jamId", retain = false)
+        if (includeAsk) {
+            publishAll(topic, "JAM_ASK|$myTagClean|$jamId", retain = false)
+        }
+    }
+
+    private fun reannounceActiveJamRoom() {
+        val st = _jamState.value
+        if ((!st.isActive && !st.isInviting) || st.jamId.isBlank()) return
+        subscribeTopic(roomTopic(st.jamId))
+        publishRoomJoinAndAsk(st.jamId, includeAsk = !st.isHost && !st.isDownloadingTrack)
+    }
+
     fun createJamRoom(): String {
         val cur = _jamState.value
         if (cur.isActive && cur.jamId.isNotBlank()) {
             return cur.jamId
         }
-        val myKey = tagToTopicKey(_myTag.value).ifBlank { "aurns" }
-        val newId = "jam_${myKey}_${System.currentTimeMillis() % 1000000}"
+        if (cur.isInviting && cur.jamId.isNotBlank()) {
+            val disp = FriendsProtocol.formatRoomDisplayCode(cur.jamId)
+            _jamState.value = cur.copy(
+                isActive = true,
+                isInviting = false,
+                isHost = true,
+                syncStatus = "Oda açıldı ($disp) • Kodu arkadaşınla paylaş"
+            )
+            updateJamLocks(keepAwake = true)
+            scope.launch {
+                subscribeTopic(roomTopic(cur.jamId))
+                publishRoomJoinAndAsk(cur.jamId, includeAsk = false)
+            }
+            return cur.jamId
+        }
+
+        val newId = FriendsProtocol.normalizeRoomCode(FriendsProtocol.generateRoomCode())
+        val disp = FriendsProtocol.formatRoomDisplayCode(newId)
 
         _jamState.value = JamRoomState(
             isActive = true,
             isInviting = false,
+            isHost = true,
             jamId = newId,
             members = emptyList(),
-            syncStatus = "Jam odası oluşturuldu • Müzik başlat ve arkadaşlarını davet et"
+            syncStatus = "Oda oluşturuldu ($disp) • Kodu arkadaşınla paylaş"
         )
         updateJamLocks(keepAwake = true)
 
-        val myTagClean = sanitizeField(_myTag.value)
-        val myNameClean = sanitizeField(_myName.value)
-        val joinPayload = "JAM_JOIN|$myTagClean|$myNameClean|$newId"
-
         scope.launch {
+            ensureNetworkRunning()
             subscribeTopic(roomTopic(newId))
-            delay(80)
-            publishAll(roomTopic(newId), joinPayload, retain = false)
+            delay(120)
+            publishRoomJoinAndAsk(newId, includeAsk = false)
         }
         return newId
+    }
+
+    fun joinJamRoomByCode(rawCode: String): Boolean {
+        val norm = FriendsProtocol.normalizeRoomCode(rawCode)
+        if (norm.isEmpty()) return false
+        val disp = FriendsProtocol.formatRoomDisplayCode(norm)
+        val cur = _jamState.value
+
+        if ((cur.isActive || cur.isInviting) && cur.jamId == norm) {
+            scope.launch {
+                ensureNetworkRunning()
+                subscribeTopic(roomTopic(norm))
+                delay(120)
+                publishRoomJoinAndAsk(norm, includeAsk = !cur.isHost)
+            }
+            return true
+        }
+
+        if ((cur.isActive || cur.isInviting) && cur.jamId.isNotBlank()) {
+            leaveJamRoom()
+        }
+
+        lastStateSenderTag = ""
+        _jamState.value = JamRoomState(
+            isActive = true,
+            isInviting = false,
+            isHost = false,
+            hasIncomingInvite = false,
+            jamId = norm,
+            members = emptyList(),
+            syncStatus = "$disp odasına bağlanılıyor..."
+        )
+        updateJamLocks(keepAwake = true)
+
+        scope.launch {
+            ensureNetworkRunning()
+            subscribeTopic(roomTopic(norm))
+            delay(150)
+            publishRoomJoinAndAsk(norm, includeAsk = true)
+
+            delay(750)
+            val cur1 = _jamState.value
+            if (cur1.isActive && cur1.jamId == norm &&
+                (cur1.members.isEmpty() || (cur1.currentTrackTitle.isBlank() && !cur1.isDownloadingTrack))) {
+                subscribeTopic(roomTopic(norm))
+                publishRoomJoinAndAsk(norm, includeAsk = true)
+            }
+
+            delay(850)
+            val cur2 = _jamState.value
+            if (cur2.isActive && cur2.jamId == norm &&
+                (cur2.members.isEmpty() || (cur2.currentTrackTitle.isBlank() && !cur2.isDownloadingTrack))) {
+                publishRoomJoinAndAsk(norm, includeAsk = true)
+            }
+        }
+        return true
     }
 
     fun inviteFriendToJam(friendTag: String, friendName: String = "") {
@@ -1463,20 +1650,21 @@ class FriendsManager(private val context: Context) {
             _friends.value.firstOrNull { sameUserTag(it.tag, friendTag) }?.name ?: friendTag
         }
 
+        var needsRoomSubscribe = false
         val activeJamId = if ((cur.isActive || cur.isInviting) && cur.jamId.isNotBlank()) {
             cur.jamId
         } else {
-            val myKey = tagToTopicKey(_myTag.value).ifBlank { "aurns" }
-            val newId = "jam_${myKey}_${System.currentTimeMillis() % 1000000}"
-            scope.launch { subscribeTopic(roomTopic(newId)) }
-            newId
+            needsRoomSubscribe = true
+            FriendsProtocol.normalizeRoomCode(FriendsProtocol.generateRoomCode())
         }
 
         inviteSentAtMs = System.currentTimeMillis()
         val wasActive = cur.isActive && cur.jamId.isNotBlank()
+        val keepOrBecomeHost = if (wasActive || cur.isInviting) cur.isHost else true
         _jamState.value = cur.copy(
             isActive = wasActive,
             isInviting = !wasActive,
+            isHost = keepOrBecomeHost,
             jamId = activeJamId,
             outgoingInviteCount = cur.outgoingInviteCount + 1,
             lastInvitedTag = friendTag,
@@ -1488,6 +1676,10 @@ class FriendsManager(private val context: Context) {
 
         val payload = "JAM_INV|${sanitizeField(_myTag.value)}|${sanitizeField(_myName.value)}|$activeJamId"
         scope.launch {
+            if (needsRoomSubscribe) {
+                subscribeTopic(roomTopic(activeJamId))
+                delay(100)
+            }
             sendPing(friendTag)
             publishToPeerSync(friendTag, payload)
         }
@@ -1509,6 +1701,7 @@ class FriendsManager(private val context: Context) {
         _jamState.value = JamRoomState(
             isActive = true,
             isInviting = false,
+            isHost = false,
             hasIncomingInvite = false,
             jamId = targetJamId,
             members = listOf(JamMember(inviterTag, inviterName)),
@@ -1523,21 +1716,21 @@ class FriendsManager(private val context: Context) {
 
         scope.launch {
             subscribeTopic(roomTopic(targetJamId))
-            delay(80)
+            delay(180)
             publishToPeerSync(inviterTag, joinPayload)
             publishAll(roomTopic(targetJamId), joinPayload, retain = false)
             publishToPeerSync(inviterTag, askPayload)
             publishAll(roomTopic(targetJamId), askPayload, retain = false)
 
             // Paket kaybına karşı kendi kendini onaran otomatik durum sorgusu
-            delay(850)
+            delay(750)
             val cur1 = _jamState.value
-            if (cur1.isActive && cur1.jamId == targetJamId && cur1.currentTrackTitle.isBlank() && !cur1.isDownloadingTrack) {
+            if ((cur1.isActive || cur1.isInviting) && cur1.jamId == targetJamId && cur1.currentTrackTitle.isBlank() && !cur1.isDownloadingTrack) {
                 requestJamPartnerState()
             }
             delay(1300)
             val cur2 = _jamState.value
-            if (cur2.isActive && cur2.jamId == targetJamId && cur2.currentTrackTitle.isBlank() && !cur2.isDownloadingTrack) {
+            if ((cur2.isActive || cur2.isInviting) && cur2.jamId == targetJamId && cur2.currentTrackTitle.isBlank() && !cur2.isDownloadingTrack) {
                 requestJamPartnerState()
             }
         }
@@ -1556,43 +1749,36 @@ class FriendsManager(private val context: Context) {
         }
     }
 
+    private fun sendJamLeaveSync(st: JamRoomState, myTagRaw: String) {
+        val oldJamId = st.jamId
+        if (oldJamId.isBlank()) return
+        val leavePayload = "JAM_LEAVE|${sanitizeField(myTagRaw)}|$oldJamId"
+        publishAll(roomTopic(oldJamId), leavePayload, retain = false)
+        for (m in st.members) {
+            publishToPeerSync(m.tag, leavePayload)
+        }
+        if (st.isInviting && st.lastInvitedTag.isNotBlank()) {
+            publishToPeerSync(st.lastInvitedTag, leavePayload)
+        }
+        unsubscribeTopic(roomTopic(oldJamId))
+    }
+
     fun leaveJamRoom() {
         val st = _jamState.value
         if (!st.isActive && !st.isInviting) return
-
-        val oldJamId = st.jamId
-        val membersSnap = st.members
-        val lastInv = st.lastInvitedTag
-        val wasInviting = st.isInviting
-        val leavePayload = "JAM_LEAVE|${sanitizeField(_myTag.value)}|$oldJamId"
-
+        val myTagSnap = _myTag.value
         resetJamRoomInternal(unsub = false)
-
         scope.launch {
-            if (oldJamId.isNotBlank()) {
-                publishAll(roomTopic(oldJamId), leavePayload, retain = false)
-                for (m in membersSnap) {
-                    publishToPeerSync(m.tag, leavePayload)
-                }
-                if (wasInviting && lastInv.isNotBlank()) {
-                    publishToPeerSync(lastInv, leavePayload)
-                }
-                unsubscribeTopic(roomTopic(oldJamId))
-            }
+            sendJamLeaveSync(st, myTagSnap)
         }
     }
 
-    private fun buildStatePayload(jamId: String, title: String, ytId: String, isPlaying: Boolean, posMs: Long): String {
-        val cleanTag = sanitizeField(_myTag.value)
-        val cleanYt = sanitizeField(ytId)
-        val cleanTitle = sanitizeField(title)
-        val safePos = posMs.coerceAtLeast(0L)
-        return "JAM_STATE|$cleanTag|$jamId|${if (isPlaying) 1 else 0}|$safePos|$cleanYt|$cleanTitle"
-    }
+    private fun buildStatePayload(jamId: String, title: String, ytId: String, isPlaying: Boolean, posMs: Long): String =
+        FriendsProtocol.buildJamStatePayload(_myTag.value, jamId, title, ytId, isPlaying, posMs)
 
     fun broadcastJamState(title: String, ytId: String, isPlaying: Boolean, posMs: Long) {
         val st = _jamState.value
-        if (!st.isActive || st.jamId.isBlank()) return
+        if ((!st.isActive && !st.isInviting) || st.jamId.isBlank()) return
         _jamState.value = st.copy(
             currentTrackTitle = title,
             currentYtId = ytId,
@@ -1601,12 +1787,16 @@ class FriendsManager(private val context: Context) {
             syncStatus = if (isPlaying) "✓ Canlı milisaniye senkronize" else "⏸ Ortak duraklatıldı",
             isDownloadingTrack = false
         )
-        publishToRoom(st.jamId, buildStatePayload(st.jamId, title, ytId, isPlaying, posMs))
+        val payload = buildStatePayload(st.jamId, title, ytId, isPlaying, posMs)
+        publishToRoom(st.jamId, payload)
+        for (m in st.members) {
+            publishToPeer(m.tag, payload)
+        }
     }
 
     fun sendJamStateToPeer(targetTag: String, title: String, ytId: String, isPlaying: Boolean, posMs: Long) {
         val st = _jamState.value
-        if (!st.isActive || st.jamId.isBlank() || targetTag.isBlank()) return
+        if ((!st.isActive && !st.isInviting) || st.jamId.isBlank() || targetTag.isBlank()) return
         val payload = buildStatePayload(st.jamId, title, ytId, isPlaying, posMs)
         publishToPeer(targetTag, payload)
         publishToRoom(st.jamId, payload)
@@ -1614,7 +1804,7 @@ class FriendsManager(private val context: Context) {
 
     fun broadcastJamPos(playFlag: Int, posMs: Long) {
         val st = _jamState.value
-        if (!st.isActive || st.jamId.isBlank()) return
+        if ((!st.isActive && !st.isInviting) || st.jamId.isBlank()) return
         val safePos = posMs.coerceAtLeast(0L)
         if (playFlag == 0) {
             _jamState.value = st.copy(isPlaying = false, positionMs = safePos, syncStatus = "⏸ Ortak duraklatıldı")
@@ -1623,13 +1813,16 @@ class FriendsManager(private val context: Context) {
         } else {
             _jamState.value = st.copy(positionMs = safePos)
         }
-        val payload = "JAM_POS|${sanitizeField(_myTag.value)}|${st.jamId}|$playFlag|$safePos"
+        val payload = FriendsProtocol.buildJamPosPayload(_myTag.value, st.jamId, playFlag, safePos)
         publishToRoom(st.jamId, payload)
+        for (m in st.members) {
+            publishToPeer(m.tag, payload)
+        }
     }
 
     fun requestJamPartnerState() {
         val st = _jamState.value
-        if (!st.isActive || st.jamId.isBlank()) return
+        if ((!st.isActive && !st.isInviting) || st.jamId.isBlank()) return
         val payload = "JAM_ASK|${sanitizeField(_myTag.value)}|${st.jamId}"
         val preferred = lastStateSenderTag.takeIf { s -> s.isNotBlank() && st.members.any { sameUserTag(it.tag, s) } }
             ?: st.members.firstOrNull()?.tag
@@ -1640,16 +1833,35 @@ class FriendsManager(private val context: Context) {
     }
 
     fun onDestroy() {
-        leaveJamRoom()
-        updateJamLocks(keepAwake = false)
-        isRunning = false
-        val byePayload = "BYE|${sanitizeField(_myTag.value)}"
-        for (f in _friends.value) {
-            publishToPeerSync(f.tag, byePayload)
+        val jamSnap = _jamState.value
+        val myTagSnap = _myTag.value
+        val friendsSnap = _friends.value
+        if (jamSnap.isActive || jamSnap.isInviting) {
+            resetJamRoomInternal(unsub = false)
+        } else {
+            updateJamLocks(keepAwake = false)
         }
-        for (b in brokers) {
-            b.connected = false
-            try { b.socket?.close() } catch (_: Exception) {}
+        isRunning = false
+
+        Thread({
+            try {
+                if ((jamSnap.isActive || jamSnap.isInviting) && jamSnap.jamId.isNotBlank()) {
+                    sendJamLeaveSync(jamSnap, myTagSnap)
+                }
+                val byePayload = "BYE|${sanitizeField(myTagSnap)}"
+                for (f in friendsSnap) {
+                    publishToPeerSync(f.tag, byePayload)
+                }
+            } catch (_: Exception) {
+            } finally {
+                for (b in brokers) {
+                    b.connected = false
+                    try { b.socket?.close() } catch (_: Exception) {}
+                }
+            }
+        }, "aurns-friends-shutdown").apply {
+            isDaemon = true
+            start()
         }
     }
 
@@ -1660,115 +1872,365 @@ class FriendsManager(private val context: Context) {
         return if (v == 0) 1 else v
     }
 
-    private fun encodeRemainingLength(len: Int): ByteArray {
-        val out = ArrayList<Byte>(4)
-        var x = len
-        do {
-            var b = (x % 128).toByte()
-            x /= 128
-            if (x > 0) b = (b.toInt() or 0x80).toByte()
-            out.add(b)
-        } while (x > 0)
-        return out.toByteArray()
+    private fun writeMqttPacket(out: OutputStream?, pkt: ByteArray?): Boolean {
+        if (out == null || pkt == null) return false
+        return try {
+            synchronized(out) {
+                out.write(pkt)
+                out.flush()
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun sendMqttConnect(out: OutputStream?, clientId: String) {
-        if (out == null) return
-        val cidBytes = clientId.toByteArray(Charsets.UTF_8)
-        val remLen = 10 + 2 + cidBytes.size
-        val remHdr = encodeRemainingLength(remLen)
-        val pkt = ByteArray(1 + remHdr.size + remLen)
-        var i = 0
-        pkt[i++] = 0x10.toByte()
-        for (b in remHdr) pkt[i++] = b
-        pkt[i++] = 0x00.toByte(); pkt[i++] = 0x04.toByte()
-        pkt[i++] = 'M'.code.toByte(); pkt[i++] = 'Q'.code.toByte(); pkt[i++] = 'T'.code.toByte(); pkt[i++] = 'T'.code.toByte()
-        pkt[i++] = 0x04.toByte()
-        pkt[i++] = 0x02.toByte()
-        pkt[i++] = 0x00.toByte(); pkt[i++] = 0x1E.toByte()
-        pkt[i++] = (cidBytes.size shr 8).toByte()
-        pkt[i++] = (cidBytes.size and 0xFF).toByte()
-        System.arraycopy(cidBytes, 0, pkt, i, cidBytes.size)
-
-        synchronized(out) {
-            out.write(pkt)
-            out.flush()
-        }
+        writeMqttPacket(out, FriendsProtocol.encodeMqttConnect(clientId))
     }
 
-    private fun sendMqttSubscribe(out: OutputStream?, topic: String) {
-        if (out == null || topic.isBlank()) return
-        val topBytes = topic.toByteArray(Charsets.UTF_8)
-        val remLen = 2 + 2 + topBytes.size + 1
-        val remHdr = encodeRemainingLength(remLen)
-        val pkt = ByteArray(1 + remHdr.size + remLen)
-        val pid = nextPacketId()
-        var i = 0
-        pkt[i++] = 0x82.toByte()
-        for (b in remHdr) pkt[i++] = b
-        pkt[i++] = (pid shr 8).toByte()
-        pkt[i++] = (pid and 0xFF).toByte()
-        pkt[i++] = (topBytes.size shr 8).toByte()
-        pkt[i++] = (topBytes.size and 0xFF).toByte()
-        System.arraycopy(topBytes, 0, pkt, i, topBytes.size)
-        pkt[pkt.size - 1] = 0x00.toByte()
-
-        try {
-            synchronized(out) {
-                out.write(pkt)
-                out.flush()
-            }
-        } catch (_: Exception) {}
+    private fun sendMqttSubscribe(out: OutputStream?, topic: String): Boolean {
+        return if (topic.isBlank()) false
+        else writeMqttPacket(out, FriendsProtocol.encodeMqttSubscribe(nextPacketId(), topic))
     }
 
     private fun sendMqttUnsubscribe(out: OutputStream?, topic: String) {
-        if (out == null || topic.isBlank()) return
-        val topBytes = topic.toByteArray(Charsets.UTF_8)
-        val remLen = 2 + 2 + topBytes.size
-        val remHdr = encodeRemainingLength(remLen)
-        val pkt = ByteArray(1 + remHdr.size + remLen)
-        val pid = nextPacketId()
-        var i = 0
-        pkt[i++] = 0xA2.toByte()
-        for (b in remHdr) pkt[i++] = b
-        pkt[i++] = (pid shr 8).toByte()
-        pkt[i++] = (pid and 0xFF).toByte()
-        pkt[i++] = (topBytes.size shr 8).toByte()
-        pkt[i++] = (topBytes.size and 0xFF).toByte()
-        System.arraycopy(topBytes, 0, pkt, i, topBytes.size)
-
-        try {
-            synchronized(out) {
-                out.write(pkt)
-                out.flush()
-            }
-        } catch (_: Exception) {}
+        if (topic.isBlank()) return
+        writeMqttPacket(out, FriendsProtocol.encodeMqttUnsubscribe(nextPacketId(), topic))
     }
 
-    private fun sendMqttPublish(out: OutputStream?, topic: String, payload: String, retain: Boolean = false) {
-        if (out == null || topic.isBlank()) return
-        val topBytes = topic.toByteArray(Charsets.UTF_8)
-        val payBytes = payload.toByteArray(Charsets.UTF_8)
-        val remLen = 2 + topBytes.size + payBytes.size
-        val remHdr = encodeRemainingLength(remLen)
+    private fun sendMqttPublish(out: OutputStream?, topic: String, payload: String, retain: Boolean = false): Boolean {
+        return if (topic.isBlank()) false
+        else writeMqttPacket(out, FriendsProtocol.encodeMqttPublish(topic, payload, retain))
+    }
 
-        val pkt = ByteArray(1 + remHdr.size + remLen)
-        var idx = 0
-        pkt[idx++] = (if (retain) 0x31 else 0x30).toByte()
-        for (b in remHdr) pkt[idx++] = b
-        pkt[idx++] = (topBytes.size shr 8).toByte()
-        pkt[idx++] = (topBytes.size and 0xFF).toByte()
-        System.arraycopy(topBytes, 0, pkt, idx, topBytes.size)
-        idx += topBytes.size
-        if (payBytes.isNotEmpty()) {
-            System.arraycopy(payBytes, 0, pkt, idx, payBytes.size)
+    // ==================== CİHAZ SENKRONİZASYONU (PC ↔ TELEFON KALICI BAĞLANTI) ====================
+
+    private fun mySyncDeviceId(): String {
+        val id = myFixedId.ifBlank { extractTagId(_myTag.value) }.ifBlank { "0001" }
+        return "mob_$id"
+    }
+
+    fun normalizeDeviceSyncCode(raw: String): String? = FriendsProtocol.normalizeDeviceSyncCode(raw)
+
+    fun generateAndPairDeviceSync(): String {
+        val code = FriendsProtocol.generateDeviceSyncCode()
+        pairDeviceSync(code)
+        return code
+    }
+
+    fun pairDeviceSync(rawCode: String): Boolean {
+        val norm = FriendsProtocol.normalizeDeviceSyncCode(rawCode) ?: return false
+        val oldCode = _deviceSyncState.value.syncCode
+        val sameCode = oldCode.equals(norm, ignoreCase = true)
+        if (oldCode.isNotBlank() && !sameCode) {
+            clearPublishedFullChunksAsync(oldCode)
+            unsubscribeTopic(FriendsProtocol.deviceSyncWildcardTopic(oldCode))
+            unsubscribeTopic(FriendsProtocol.deviceSyncFullWildcardTopic(oldCode))
+        }
+        val autoDl = _deviceSyncState.value.autoDownload
+        synchronized(syncLock) {
+            if (!sameCode) {
+                syncPairedAtSec = System.currentTimeMillis() / 1000L
+                syncInitialEnabled = false
+                syncPublishedFullChunks = 0
+                syncOutLog.clear()
+                syncSeenYtIds.clear()
+                syncLastFullItems.clear()
+                lastPeerSyncTopic = ""
+                lastPeerSyncPayload = ""
+            }
+        }
+        _deviceSyncState.value = DeviceSyncState(
+            syncCode = norm,
+            autoDownload = autoDl,
+            partnerLabel = if (sameCode) _deviceSyncState.value.partnerLabel else ""
+        )
+        saveDeviceSyncToPrefs()
+        val subTopic = FriendsProtocol.deviceSyncWildcardTopic(norm)
+        subscribedTopics.add(subTopic)
+        scope.launch {
+            subscribeTopic(subTopic)
+            publishMyDeviceSyncFeedSync()
+        }
+        return true
+    }
+
+    fun enableInitialLibrarySync(tracks: List<Track>): Int {
+        val code = _deviceSyncState.value.syncCode
+        if (code.isBlank()) return 0
+        val wireItems = tracks.mapNotNull { t ->
+            val cleanTitle = t.title.trim()
+            if (cleanTitle.isEmpty()) return@mapNotNull null
+            val ytId = MusicScanner.extractYouTubeId(t.path)
+                ?: MusicScanner.extractYouTubeId(t.title)
+                ?: ""
+            FriendsProtocol.DeviceSyncFullItem(ytId = ytId, title = cleanTitle)
+        }
+        synchronized(syncLock) {
+            syncInitialEnabled = true
+            syncLastFullItems.clear()
+            syncLastFullItems.addAll(wireItems)
+        }
+        saveDeviceSyncToPrefs()
+        val fullSub = FriendsProtocol.deviceSyncFullWildcardTopic(code)
+        subscribedTopics.add(fullSub)
+        scope.launch {
+            subscribeTopic(fullSub)
+            publishMyFullLibraryChunksSync()
+        }
+        return wireItems.size
+    }
+
+    private fun clearPublishedFullChunksAsync(code: String) {
+        val prevChunks = synchronized(syncLock) { syncPublishedFullChunks }
+        if (code.isBlank() || prevChunks <= 0) return
+        val devId = mySyncDeviceId()
+        scope.launch {
+            for (c in 0 until prevChunks.coerceAtMost(32)) {
+                publishAll(FriendsProtocol.deviceSyncFullChunkTopic(code, devId, c), "", retain = true)
+            }
+        }
+    }
+
+    private fun publishMyFullLibraryChunksSync() {
+        val code = _deviceSyncState.value.syncCode
+        if (code.isBlank()) return
+        val (enabled, itemsSnap, prevChunks) = synchronized(syncLock) {
+            Triple(syncInitialEnabled, syncLastFullItems.toList(), syncPublishedFullChunks)
+        }
+        if (!enabled || itemsSnap.isEmpty()) return
+        val devId = mySyncDeviceId()
+        val payloads = FriendsProtocol.encodeDeviceSyncFullChunks(
+            devId = devId,
+            platform = "MOB",
+            displayName = _myName.value.ifBlank { "Telefon" },
+            items = itemsSnap
+        )
+        for (i in payloads.indices) {
+            publishAll(FriendsProtocol.deviceSyncFullChunkTopic(code, devId, i), payloads[i], retain = true)
+        }
+        for (c in payloads.size until prevChunks.coerceAtMost(32)) {
+            publishAll(FriendsProtocol.deviceSyncFullChunkTopic(code, devId, c), "", retain = true)
+        }
+        synchronized(syncLock) { syncPublishedFullChunks = payloads.size }
+        saveDeviceSyncToPrefs()
+    }
+
+    fun unpairDeviceSync() {
+        val oldCode = _deviceSyncState.value.syncCode
+        if (oldCode.isNotBlank()) {
+            clearPublishedFullChunksAsync(oldCode)
+            unsubscribeTopic(FriendsProtocol.deviceSyncWildcardTopic(oldCode))
+            unsubscribeTopic(FriendsProtocol.deviceSyncFullWildcardTopic(oldCode))
+        }
+        synchronized(syncLock) {
+            syncPairedAtSec = 0L
+            syncInitialEnabled = false
+            syncPublishedFullChunks = 0
+            syncOutLog.clear()
+            syncSeenYtIds.clear()
+            syncLastFullItems.clear()
+            lastPeerSyncTopic = ""
+            lastPeerSyncPayload = ""
+        }
+        _deviceSyncState.value = DeviceSyncState(
+            syncCode = "",
+            autoDownload = _deviceSyncState.value.autoDownload,
+            partnerLabel = ""
+        )
+        saveDeviceSyncToPrefs()
+    }
+
+    fun setDeviceSyncAutoDownload(enabled: Boolean) {
+        val cur = _deviceSyncState.value
+        if (cur.autoDownload == enabled) return
+        _deviceSyncState.value = cur.copy(autoDownload = enabled)
+        saveDeviceSyncToPrefs()
+        if (enabled && cur.isPaired && lastPeerSyncTopic.isNotBlank() && lastPeerSyncPayload.isNotBlank()) {
+            val t = lastPeerSyncTopic
+            val p = lastPeerSyncPayload
+            scope.launch { handleDeviceSyncMessage(t, p) }
+        }
+    }
+
+    fun isSyncReceivedYtId(ytId: String): Boolean {
+        if (ytId.length != 11) return false
+        return synchronized(syncLock) { syncSeenYtIds.any { it.equals(ytId, ignoreCase = true) } }
+    }
+
+    fun notifyLocalDownloadForSync(ytId: String, title: String) {
+        val code = _deviceSyncState.value.syncCode
+        if (code.isBlank() || ytId.length != 11) return
+        synchronized(syncLock) {
+            if (syncSeenYtIds.any { it.equals(ytId, ignoreCase = true) }) return
+            syncOutLog.removeAll { it.ytId.equals(ytId, ignoreCase = true) }
+            while (syncOutLog.size >= 14) syncOutLog.removeAt(0)
+            syncOutLog.add(
+                FriendsProtocol.DeviceSyncWireEntry(
+                    tsSec = System.currentTimeMillis() / 1000L,
+                    ytId = ytId,
+                    title = FriendsProtocol.sanitizeSyncField(title.ifBlank { ytId }, 40)
+                )
+            )
+        }
+        saveDeviceSyncToPrefs()
+        scope.launch { publishMyDeviceSyncFeedSync() }
+    }
+
+    private fun publishMyDeviceSyncFeedSync() {
+        val code = _deviceSyncState.value.syncCode
+        if (code.isBlank()) return
+        val devId = mySyncDeviceId()
+        val entriesSnap = synchronized(syncLock) { syncOutLog.toList() }
+        val payload = FriendsProtocol.encodeDeviceSyncPayload(
+            devId = devId,
+            platform = "MOB",
+            displayName = _myName.value.ifBlank { "Telefon" },
+            entries = entriesSnap
+        )
+        publishAll(FriendsProtocol.deviceSyncPublishTopic(code, devId), payload, retain = true)
+    }
+
+    private fun handleDeviceSyncMessage(topic: String, payload: String) {
+        val state = _deviceSyncState.value
+        val myDev = mySyncDeviceId()
+
+        // 1. İlk eşleştirme mevcut tam liste dilimleri (DFULL1)
+        if (payload.startsWith("DFULL1|")) {
+            val initEnabled = synchronized(syncLock) { syncInitialEnabled }
+            if (!initEnabled) return
+            val full = FriendsProtocol.parseDeviceSyncFullMessage(state.syncCode, topic, payload) ?: return
+            if (full.senderDevId == myDev) return
+            if (state.partnerLabel != full.partnerLabel) {
+                _deviceSyncState.value = _deviceSyncState.value.copy(partnerLabel = full.partnerLabel)
+                saveDeviceSyncToPrefs()
+            }
+            if (!_deviceSyncState.value.autoDownload || full.items.isEmpty()) return
+
+            val toDownload = ArrayList<Pair<String, String>>()
+            var seenChanged = false
+            synchronized(syncLock) {
+                for (item in full.items) {
+                    if (item.ytId.length == 11) {
+                        if (syncSeenYtIds.any { it.equals(item.ytId, ignoreCase = true) }) continue
+                        while (syncSeenYtIds.size >= 512) {
+                            val first = syncSeenYtIds.firstOrNull() ?: break
+                            syncSeenYtIds.remove(first)
+                        }
+                        syncSeenYtIds.add(item.ytId)
+                        seenChanged = true
+                        toDownload.add(Pair(item.ytId, item.title))
+                    } else if (item.title.isNotBlank()) {
+                        toDownload.add(Pair("", item.title))
+                    }
+                }
+            }
+            if (seenChanged) saveDeviceSyncToPrefs()
+            if (toDownload.isNotEmpty()) {
+                onDeviceSyncTracksReceived?.invoke(toDownload)
+            }
+            return
         }
 
-        try {
-            synchronized(out) {
-                out.write(pkt)
-                out.flush()
+        // 2. Artımlı yeni indirme akışı (DSYNC1)
+        val parsed = FriendsProtocol.parseDeviceSyncMessage(state.syncCode, topic, payload) ?: return
+        if (parsed.senderDevId == myDev) return // Kendi retained yayınımız
+
+        lastPeerSyncTopic = topic
+        lastPeerSyncPayload = payload
+
+        if (state.partnerLabel != parsed.partnerLabel) {
+            _deviceSyncState.value = _deviceSyncState.value.copy(partnerLabel = parsed.partnerLabel)
+            saveDeviceSyncToPrefs()
+        }
+
+        if (!_deviceSyncState.value.autoDownload || parsed.entries.isEmpty()) return
+
+        val toDownload = ArrayList<Pair<String, String>>()
+        var seenChanged = false
+        synchronized(syncLock) {
+            for (entry in parsed.entries) {
+                if (syncPairedAtSec > 0L && entry.tsSec < syncPairedAtSec - 120L) continue
+                if (syncSeenYtIds.any { it.equals(entry.ytId, ignoreCase = true) }) continue
+
+                while (syncSeenYtIds.size >= 512) {
+                    val first = syncSeenYtIds.firstOrNull() ?: break
+                    syncSeenYtIds.remove(first)
+                }
+                syncSeenYtIds.add(entry.ytId)
+                seenChanged = true
+                toDownload.add(Pair(entry.ytId, entry.title))
             }
-        } catch (_: Exception) {}
+        }
+        if (seenChanged) saveDeviceSyncToPrefs()
+        if (toDownload.isNotEmpty()) {
+            onDeviceSyncTracksReceived?.invoke(toDownload)
+        }
+    }
+
+    private fun loadDeviceSyncFromPrefs() {
+        val code = prefs.getString("dsync_code", "")?.trim().orEmpty()
+        val autoDl = prefs.getBoolean("dsync_auto_dl", true)
+        val peer = prefs.getString("dsync_peer", "")?.trim().orEmpty()
+        val pairedAt = prefs.getLong("dsync_paired_at", 0L)
+        val initEnabled = prefs.getBoolean("dsync_initial_sync", false)
+        val fullChunks = prefs.getInt("dsync_full_chunks", 0)
+        synchronized(syncLock) {
+            syncPairedAtSec = pairedAt
+            syncInitialEnabled = if (code.isNotBlank()) initEnabled else false
+            syncPublishedFullChunks = if (code.isNotBlank()) fullChunks else 0
+            syncOutLog.clear()
+            syncSeenYtIds.clear()
+            if (code.isNotBlank()) {
+                val outRaw = prefs.getString("dsync_out", "").orEmpty()
+                if (outRaw.isNotBlank()) {
+                    for (line in outRaw.split('\n')) {
+                        val p = line.split('\t', limit = 3)
+                        if (p.size == 3 && p[1].length == 11) {
+                            syncOutLog.add(FriendsProtocol.DeviceSyncWireEntry(p[0].toLongOrNull() ?: 0L, p[1], p[2]))
+                        }
+                    }
+                }
+                val seenRaw = prefs.getString("dsync_seen", "").orEmpty()
+                if (seenRaw.isNotBlank()) {
+                    seenRaw.split(',').filter { it.length == 11 }.forEach { syncSeenYtIds.add(it) }
+                }
+            }
+        }
+        _deviceSyncState.value = DeviceSyncState(
+            syncCode = code,
+            autoDownload = autoDl,
+            partnerLabel = if (code.isNotBlank()) peer else ""
+        )
+        if (code.isNotBlank()) {
+            subscribedTopics.add(FriendsProtocol.deviceSyncWildcardTopic(code))
+            if (initEnabled) {
+                subscribedTopics.add(FriendsProtocol.deviceSyncFullWildcardTopic(code))
+            }
+        }
+    }
+
+    private fun saveDeviceSyncToPrefs() {
+        val st = _deviceSyncState.value
+        val (outStr, seenStr, pairedAt, initEnabled, fullChunks) = synchronized(syncLock) {
+            listOf(
+                syncOutLog.joinToString("\n") { "${it.tsSec}\t${it.ytId}\t${it.title}" },
+                syncSeenYtIds.joinToString(","),
+                syncPairedAtSec,
+                syncInitialEnabled,
+                syncPublishedFullChunks
+            )
+        }
+        prefs.edit()
+            .putString("dsync_code", st.syncCode)
+            .putBoolean("dsync_auto_dl", st.autoDownload)
+            .putString("dsync_peer", st.partnerLabel)
+            .putLong("dsync_paired_at", pairedAt as Long)
+            .putBoolean("dsync_initial_sync", initEnabled as Boolean)
+            .putInt("dsync_full_chunks", fullChunks as Int)
+            .putString("dsync_out", outStr as String)
+            .putString("dsync_seen", seenStr as String)
+            .apply()
     }
 }

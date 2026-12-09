@@ -5,3 +5,12 @@
 friends.json
 scratch/
 *.apk
+deploy.bat
+tests/c_tests.exe
+.temp_files/
+acp-sessions/
+
+.wrongstack/
+/.wrongstack/*
+!/.wrongstack/
+!/.wrongstack/project.json

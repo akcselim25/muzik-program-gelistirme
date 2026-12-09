@@ -7,6 +7,11 @@
 #define MAX_FRIENDS  32
 #define MAX_REQUESTS 16
 
+#define FRIEND_JAM_PREF_ASK           0 // Her Jam Basladiginda Bana Sor
+#define FRIEND_JAM_PREF_STREAM        1 // Indirmeden Akistan Cal
+#define FRIEND_JAM_PREF_DOWNLOAD_KEEP 2 // Indir ve Kutuphanede Kalsin
+#define FRIEND_JAM_PREF_DOWNLOAD_TEMP 3 // Indir ama Jam Bitince Sil
+
 typedef struct {
     wchar_t tag[32];
     wchar_t name[64];
@@ -14,6 +19,7 @@ typedef struct {
     BOOL    isPlaying;
     wchar_t currentTrack[128];
     DWORD   lastSeenTick;
+    int     jamPref; // 0..3 (varsayilan 0)
 } FriendItem;
 
 typedef struct {
@@ -22,7 +28,6 @@ typedef struct {
 } FriendRequest;
 
 void Friends_Init(void);
-void Friends_Save(void);
 
 void Friends_GetMyTag(wchar_t *buf, int maxLen);
 void Friends_GetMyName(wchar_t *buf, int maxLen);
@@ -49,6 +54,10 @@ BOOL Friends_SendRequest(const wchar_t *targetTag);
 BOOL Friends_AcceptRequest(const wchar_t *targetTag);
 BOOL Friends_RejectRequest(const wchar_t *targetTag);
 BOOL Friends_Remove(const wchar_t *targetTag);
+
+BOOL Friends_SetJamPref(const wchar_t *targetTag, int jamPref);
+int  Friends_GetJamPref(const wchar_t *targetTag);
+void Friends_SetPendingJamPref(const wchar_t *targetTag, int jamPref);
 
 void Friends_SetLocalTrackState(BOOL isPlaying, const wchar_t *trackTitle);
 

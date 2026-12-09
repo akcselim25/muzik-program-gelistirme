@@ -3,7 +3,7 @@
 
 #include <windows.h>
 
-#define APP_VERSION_STR L"1.4.3"
+#define APP_VERSION_STR L"1.9.0"
 
 // Pencereye gonderilecek bildirim mesajlari
 #define WM_APP_UPDATE_CHECK_DONE (WM_APP + 301)
@@ -21,6 +21,11 @@ typedef struct {
 
 // Eski gecici dosyalari temizler
 void Updater_Init(void);
+
+// Surum karsilastirma, PE dosya imza ve manifest ayristirma yardimcilari
+int  Updater_CompareVersions(const wchar_t *v1, const wchar_t *v2);
+BOOL Updater_HasValidPeHeader(const wchar_t *filePath);
+BOOL Updater_ParseVersionManifest(const char *utf8Text, const wchar_t *localVersion, UpdateInfo *outInfo);
 
 // Arka planda guncelleme kontrolu baslatir (isManual: Menuden tiklandiysa TRUE, acilista FALSE)
 void Updater_CheckAsync(HWND hWnd, BOOL isManual);

@@ -27,6 +27,39 @@ static wchar_t g_resolvedProbeTag[32] = {0};
 static char    g_lastProbeRegTopic[128] = {0};
 static BOOL    g_lastProbedFound = FALSE;
 
+typedef struct {
+    wchar_t tag[32];
+    int     jamPref;
+} PendingJamPrefEntry;
+static PendingJamPrefEntry g_pendingJamPrefs[16];
+static int                 g_pendingJamPrefCount = 0;
+
+static void StorePendingJamPrefLocked(const wchar_t *targetTag, int jamPref) {
+    if (!targetTag || !targetTag[0]) return;
+    for (int i = 0; i < g_pendingJamPrefCount; i++) {
+        if (Friends_SameUserTag(g_pendingJamPrefs[i].tag, targetTag)) {
+            g_pendingJamPrefs[i].jamPref = jamPref;
+            return;
+        }
+    }
+    int slot = (g_pendingJamPrefCount < 16) ? g_pendingJamPrefCount++ : 0;
+    wcsncpy(g_pendingJamPrefs[slot].tag, targetTag, 31);
+    g_pendingJamPrefs[slot].tag[31] = L'\0';
+    g_pendingJamPrefs[slot].jamPref = jamPref;
+}
+
+static int ConsumePendingJamPrefLocked(const wchar_t *targetTag) {
+    for (int i = 0; i < g_pendingJamPrefCount; i++) {
+        if (Friends_SameUserTag(g_pendingJamPrefs[i].tag, targetTag)) {
+            int p = g_pendingJamPrefs[i].jamPref;
+            g_pendingJamPrefs[i] = g_pendingJamPrefs[g_pendingJamPrefCount - 1];
+            g_pendingJamPrefCount--;
+            return p;
+        }
+    }
+    return FRIEND_JAM_PREF_ASK;
+}
+
 static void SendPingToTag(const wchar_t *targetTag);
 static void SendPongToTag(const wchar_t *targetTag);
 
@@ -185,6 +218,10 @@ BOOL Friends_IsMyInboxTopic(const char *topic) {
         char mboxTopic[128];
         snprintf(mboxTopic, sizeof(mboxTopic), "seloplayer/mbox/%s", myId);
         if (_stricmp(topic, mboxTopic) == 0) return TRUE;
+
+        char mboxPrefix[132];
+        snprintf(mboxPrefix, sizeof(mboxPrefix), "seloplayer/mbox/%s/", myId);
+        if (_strnicmp(topic, mboxPrefix, strlen(mboxPrefix)) == 0) return TRUE;
     }
 
     char myKey[64] = {0};
@@ -250,6 +287,10 @@ void Friends_SubscribeMyChannels(void) {
         char mboxTopic[128];
         snprintf(mboxTopic, sizeof(mboxTopic), "seloplayer/mbox/%s", myId);
         Network_Subscribe(mboxTopic);
+
+        char mboxWildcard[128];
+        snprintf(mboxWildcard, sizeof(mboxWildcard), "seloplayer/mbox/%s/+", myId);
+        Network_Subscribe(mboxWildcard);
     }
 
     char myKey[64] = {0};
@@ -275,6 +316,8 @@ void Friends_OnNetworkConnected(void) {
     Friends_SubscribeMyChannels();
     PublishMyDirectoryRecord();
 }
+
+static void Friends_Save(void);
 
 void Friends_Init(void) {
     g_friendCount = 0;
@@ -404,6 +447,7 @@ void Friends_Init(void) {
 
                 wchar_t fTag[32] = {0};
                 wchar_t fName[64] = {0};
+                int fJamPref = 0;
 
                 char *kTag = strstr(obj, "\"tag\"");
                 if (kTag) {
@@ -429,13 +473,24 @@ void Friends_Init(void) {
                     }
                 }
 
+                char *kJam = strstr(obj, "\"jam_pref\"");
+                if (kJam) {
+                    char *c = strchr(kJam + 10, ':');
+                    if (c) {
+                        int v = atoi(c + 1);
+                        if (v >= 0 && v <= 3) fJamPref = v;
+                    }
+                }
+
                 *objEnd = saved;
                 if (fTag[0]) {
+                    memset(&g_friends[g_friendCount], 0, sizeof(FriendItem));
                     wcsncpy(g_friends[g_friendCount].tag, fTag, 31);
                     wcsncpy(g_friends[g_friendCount].name, fName[0] ? fName : fTag, 63);
                     g_friends[g_friendCount].isOnline = FALSE;
                     g_friends[g_friendCount].isPlaying = FALSE;
                     wcscpy(g_friends[g_friendCount].currentTrack, L"Çevrimdışı");
+                    g_friends[g_friendCount].jamPref = fJamPref;
                     g_friendCount++;
                 }
                 cur = objEnd + 1;
@@ -500,15 +555,10 @@ void Friends_Init(void) {
     SavePersistentIdentityBackup();
 }
 
-void Friends_Save(void) {
-    SavePersistentIdentityBackup();
-
-    wchar_t filePath[MAX_PATH];
-    GetFriendsFilePath(filePath, MAX_PATH);
-
-    FILE *f = _wfopen(filePath, L"wb");
-    if (!f) f = _wfopen(FRIENDS_FILE, L"wb");
-    if (!f) return;
+static BOOL WriteFriendsJsonToPath(const wchar_t *targetPath) {
+    if (!targetPath || !targetPath[0]) return FALSE;
+    FILE *f = _wfopen(targetPath, L"wb");
+    if (!f) return FALSE;
 
     char uTag[128] = {0};
     char uName[128] = {0};
@@ -521,7 +571,8 @@ void Friends_Save(void) {
         char fName[128] = {0};
         WideCharToMultiByte(CP_UTF8, 0, g_friends[i].tag, -1, fTag, 127, NULL, NULL);
         WideCharToMultiByte(CP_UTF8, 0, g_friends[i].name, -1, fName, 127, NULL, NULL);
-        fprintf(f, "    { \"tag\": \"%s\", \"name\": \"%s\" }%s\n", fTag, fName, (i == g_friendCount - 1) ? "" : ",");
+        int jp = (g_friends[i].jamPref >= 0 && g_friends[i].jamPref <= 3) ? g_friends[i].jamPref : 0;
+        fprintf(f, "    { \"tag\": \"%s\", \"name\": \"%s\", \"jam_pref\": %d }%s\n", fTag, fName, jp, (i == g_friendCount - 1) ? "" : ",");
     }
     fprintf(f, "  ],\n  \"pending\": [\n");
     for (int i = 0; i < g_pendingCount; i++) {
@@ -534,10 +585,21 @@ void Friends_Save(void) {
     fprintf(f, "  ]\n}\n");
 
     fclose(f);
+    return TRUE;
+}
+
+static void Friends_Save(void) {
+    SavePersistentIdentityBackup();
+
+    wchar_t filePath[MAX_PATH];
+    GetFriendsFilePath(filePath, MAX_PATH);
+    if (!WriteFriendsJsonToPath(filePath)) {
+        WriteFriendsJsonToPath(FRIENDS_FILE);
+    }
 
     wchar_t appDataFriends[MAX_PATH];
     if (GetAppDataFriendsPath(appDataFriends, MAX_PATH)) {
-        CopyFileW(filePath, appDataFriends, FALSE);
+        WriteFriendsJsonToPath(appDataFriends);
     }
 }
 
@@ -583,7 +645,9 @@ void Friends_SetMyName(const wchar_t *newName) {
     Friends_SubscribeMyChannels();
     PublishMyDirectoryRecord();
 
-    // Arkadaslarimiza yeni ismimizi aninda bildir
+    // Arkadaslarimiza yeni ismimizi aninda bildir (REQ posta kutusunu ezmeden alt kanalda)
+    char myId[16] = {0};
+    Network_ExtractTagIdW(g_myTag, myId, sizeof(myId));
     for (int i = 0; i < g_friendCount; i++) {
         char fId[16] = {0};
         Network_ExtractTagIdW(g_friends[i].tag, fId, sizeof(fId));
@@ -591,10 +655,12 @@ void Friends_SetMyName(const wchar_t *newName) {
             char uMyTag[128] = {0}, uMyName[128] = {0};
             WideCharToMultiByte(CP_UTF8, 0, g_myTag, -1, uMyTag, 127, NULL, NULL);
             WideCharToMultiByte(CP_UTF8, 0, g_myName, -1, uMyName, 127, NULL, NULL);
+            SanitizePipeUtf8(uMyTag);
+            SanitizePipeUtf8(uMyName);
             char namePayload[256];
             snprintf(namePayload, sizeof(namePayload), "NAME_CHG|%s|%s", uMyTag, uMyName);
             char mbox[128];
-            snprintf(mbox, sizeof(mbox), "seloplayer/mbox/%s", fId);
+            snprintf(mbox, sizeof(mbox), "seloplayer/mbox/%s/name_%s", fId, myId[0] ? myId : "0");
             Network_PublishEx(mbox, namePayload, TRUE);
             char idTopic[128];
             snprintf(idTopic, sizeof(idTopic), "seloplayer/id/%s", fId);
@@ -727,14 +793,23 @@ BOOL Friends_SendRequest(const wchar_t *targetTag) {
     Friends_CancelProbe();
     const wchar_t *effectiveTarget = g_resolvedProbeTag[0] ? g_resolvedProbeTag : targetTag;
     if (!effectiveTarget || !effectiveTarget[0]) return FALSE;
+    if (!Network_IsConnected()) return FALSE;
 
     wchar_t cleanTarget[32] = {0};
     wcsncpy(cleanTarget, effectiveTarget, 31);
-    StrTrimW(cleanTarget, L" \t\r\n");
+    StrTrimW(cleanTarget, L" \t\r\n@");
 
     char targetId[16] = {0};
     Network_ExtractTagIdW(cleanTarget, targetId, sizeof(targetId));
     if (!targetId[0] && !wcschr(cleanTarget, L'#')) return FALSE;
+
+    // Yalnizca rakam ("4770") girildiyse "#4770" formatina normalize et
+    if (targetId[0] && !wcschr(cleanTarget, L'#')) {
+        wchar_t norm[32] = {0};
+        _snwprintf(norm, 31, L"#%S", targetId);
+        norm[31] = L'\0';
+        wcsncpy(cleanTarget, norm, 31);
+    }
 
     if (Friends_SameUserTag(cleanTarget, g_myTag)) return FALSE;
 
@@ -753,12 +828,20 @@ BOOL Friends_SendRequest(const wchar_t *targetTag) {
     snprintf(payload, sizeof(payload), "REQ|%s|%s", uMyTag, uMyName);
 
     Friends_PublishToPeer(cleanTarget, payload);
+    BOOL sentMbox = FALSE;
     if (targetId[0]) {
-        char mboxTopic[128];
-        snprintf(mboxTopic, sizeof(mboxTopic), "seloplayer/mbox/%s", targetId);
-        Network_PublishEx(mboxTopic, payload, TRUE);
+        char myId[16] = {0};
+        Network_ExtractTagIdW(g_myTag, myId, sizeof(myId));
+        char reqMboxTopic[128];
+        snprintf(reqMboxTopic, sizeof(reqMboxTopic), "seloplayer/mbox/%s/req_%s", targetId, myId[0] ? myId : "0");
+        if (Network_PublishEx(reqMboxTopic, payload, TRUE)) sentMbox = TRUE;
+
+        // Geriye donuk uyumluluk: eski surumler yalnizca seloplayer/mbox/<id> dinliyor olabilir
+        char legacyMboxTopic[128];
+        snprintf(legacyMboxTopic, sizeof(legacyMboxTopic), "seloplayer/mbox/%s", targetId);
+        if (Network_PublishEx(legacyMboxTopic, payload, TRUE)) sentMbox = TRUE;
     }
-    return TRUE;
+    return sentMbox || Network_IsConnected();
 }
 
 BOOL Friends_AcceptRequest(const wchar_t *targetTag) {
@@ -785,12 +868,14 @@ BOOL Friends_AcceptRequest(const wchar_t *targetTag) {
     }
 
     if (!alreadyFriend && g_friendCount < MAX_FRIENDS) {
+        memset(&g_friends[g_friendCount], 0, sizeof(FriendItem));
         wcsncpy(g_friends[g_friendCount].tag, g_pending[foundIdx].tag, 31);
         wcsncpy(g_friends[g_friendCount].name, g_pending[foundIdx].name, 63);
         g_friends[g_friendCount].isOnline = TRUE;
         g_friends[g_friendCount].isPlaying = FALSE;
         wcscpy(g_friends[g_friendCount].currentTrack, L"Çevrimiçi");
         g_friends[g_friendCount].lastSeenTick = GetTickCount();
+        g_friends[g_friendCount].jamPref = ConsumePendingJamPrefLocked(acceptedTag);
         g_friendCount++;
     }
 
@@ -805,11 +890,12 @@ BOOL Friends_AcceptRequest(const wchar_t *targetTag) {
     snprintf(payload, sizeof(payload), "ACC|%s|%s", uMyTag, uMyName);
     Friends_PublishToPeer(acceptedTag, payload);
 
-    char accId[16] = {0};
+    char accId[16] = {0}, myId[16] = {0};
     Network_ExtractTagIdW(acceptedTag, accId, sizeof(accId));
+    Network_ExtractTagIdW(g_myTag, myId, sizeof(myId));
     if (accId[0]) {
         char mboxTopic[128];
-        snprintf(mboxTopic, sizeof(mboxTopic), "seloplayer/mbox/%s", accId);
+        snprintf(mboxTopic, sizeof(mboxTopic), "seloplayer/mbox/%s/acc_%s", accId, myId[0] ? myId : "0");
         Network_PublishEx(mboxTopic, payload, TRUE);
     }
 
@@ -858,6 +944,7 @@ BOOL Friends_Remove(const wchar_t *targetTag) {
         g_friends[i] = g_friends[i + 1];
     }
     g_friendCount--;
+    memset(&g_friends[g_friendCount], 0, sizeof(FriendItem));
 
     Friends_Save();
     return TRUE;
@@ -868,6 +955,38 @@ static int FindFriendIndexByTagW(const wchar_t *wTag) {
         if (Friends_SameUserTag(g_friends[i].tag, wTag)) return i;
     }
     return -1;
+}
+
+BOOL Friends_SetJamPref(const wchar_t *targetTag, int jamPref) {
+    if (!targetTag || !targetTag[0]) return FALSE;
+    if (jamPref < FRIEND_JAM_PREF_ASK || jamPref > FRIEND_JAM_PREF_DOWNLOAD_TEMP) return FALSE;
+    int idx = FindFriendIndexByTagW(targetTag);
+    if (idx < 0) {
+        return FALSE;
+    }
+    g_friends[idx].jamPref = jamPref;
+    Friends_Save();
+    return TRUE;
+}
+
+int Friends_GetJamPref(const wchar_t *targetTag) {
+    if (!targetTag || !targetTag[0]) return FRIEND_JAM_PREF_ASK;
+    int idx = FindFriendIndexByTagW(targetTag);
+    if (idx < 0) return FRIEND_JAM_PREF_ASK;
+    int p = g_friends[idx].jamPref;
+    return (p >= FRIEND_JAM_PREF_ASK && p <= FRIEND_JAM_PREF_DOWNLOAD_TEMP) ? p : FRIEND_JAM_PREF_ASK;
+}
+
+void Friends_SetPendingJamPref(const wchar_t *targetTag, int jamPref) {
+    if (!targetTag || !targetTag[0]) return;
+    if (jamPref < FRIEND_JAM_PREF_ASK || jamPref > FRIEND_JAM_PREF_DOWNLOAD_TEMP) return;
+    int idx = FindFriendIndexByTagW(targetTag);
+    if (idx >= 0) {
+        g_friends[idx].jamPref = jamPref;
+        Friends_Save();
+        return;
+    }
+    StorePendingJamPrefLocked(targetTag, jamPref);
 }
 
 void Friends_HandleNetworkMessage(const char *topic, const char *payload) {
@@ -900,14 +1019,17 @@ void Friends_HandleNetworkMessage(const char *topic, const char *payload) {
 
     if (!Friends_IsMyInboxTopic(topic)) return;
 
-    // Eger kalici posta kutusundan (seloplayer/mbox/<myId>) geldiyse okuduktan sonra temizle
+    // Eger kalici posta kutusundan (seloplayer/mbox/<myId> veya /<alt>) geldiyse kaydettikten sonra temizle
     char myId[16] = {0};
     Network_ExtractTagIdW(g_myTag, myId, sizeof(myId));
     char myMboxTopic[128] = {0};
+    char myMboxPrefix[132] = {0};
+    char clearMboxTopic[128] = {0};
     if (myId[0]) {
         snprintf(myMboxTopic, sizeof(myMboxTopic), "seloplayer/mbox/%s", myId);
-        if (_stricmp(topic, myMboxTopic) == 0) {
-            Network_PublishEx(myMboxTopic, "", TRUE);
+        snprintf(myMboxPrefix, sizeof(myMboxPrefix), "seloplayer/mbox/%s/", myId);
+        if (_stricmp(topic, myMboxTopic) == 0 || _strnicmp(topic, myMboxPrefix, strlen(myMboxPrefix)) == 0) {
+            strncpy(clearMboxTopic, topic, sizeof(clearMboxTopic) - 1);
         }
     }
 
@@ -928,7 +1050,10 @@ void Friends_HandleNetworkMessage(const char *topic, const char *payload) {
             MultiByteToWideChar(CP_UTF8, 0, tag, -1, wTag, 31);
             MultiByteToWideChar(CP_UTF8, 0, name, -1, wName, 63);
 
-            if (!wTag[0] || Friends_SameUserTag(wTag, g_myTag)) return;
+            if (!wTag[0] || Friends_SameUserTag(wTag, g_myTag)) {
+                if (clearMboxTopic[0]) Network_PublishEx(clearMboxTopic, "", TRUE);
+                return;
+            }
 
             // Karsi tarafa istegin ulastigi onayi (REQ_ACK) gonder
             char uMyTagAck[128] = {0}, uMyNameAck[128] = {0};
@@ -957,9 +1082,10 @@ void Friends_HandleNetworkMessage(const char *topic, const char *payload) {
                 Network_ExtractTagIdW(wTag, accId, sizeof(accId));
                 if (accId[0]) {
                     char mboxTopic[128];
-                    snprintf(mboxTopic, sizeof(mboxTopic), "seloplayer/mbox/%s", accId);
+                    snprintf(mboxTopic, sizeof(mboxTopic), "seloplayer/mbox/%s/acc_%s", accId, myId[0] ? myId : "0");
                     Network_PublishEx(mboxTopic, accPayload, TRUE);
                 }
+                if (clearMboxTopic[0]) Network_PublishEx(clearMboxTopic, "", TRUE);
                 SendPongToTag(wTag);
                 return;
             }
@@ -970,6 +1096,7 @@ void Friends_HandleNetworkMessage(const char *topic, const char *payload) {
                         wcsncpy(g_pending[i].name, wName, 63);
                         Friends_Save();
                     }
+                    if (clearMboxTopic[0]) Network_PublishEx(clearMboxTopic, "", TRUE);
                     SendPongToTag(wTag);
                     return;
                 }
@@ -980,6 +1107,7 @@ void Friends_HandleNetworkMessage(const char *topic, const char *payload) {
                 wcsncpy(g_pending[g_pendingCount].name, wName[0] ? wName : wTag, 63);
                 g_pendingCount++;
                 Friends_Save();
+                if (clearMboxTopic[0]) Network_PublishEx(clearMboxTopic, "", TRUE);
                 SendPongToTag(wTag);
             }
         }
@@ -1013,10 +1141,12 @@ void Friends_HandleNetworkMessage(const char *topic, const char *payload) {
             }
             if (changed) Friends_Save();
         }
+        if (clearMboxTopic[0]) Network_PublishEx(clearMboxTopic, "", TRUE);
         return;
     }
     // 1.5. REQ_ACK|fromTag|fromName
     else if (strncmp(payload, "REQ_ACK|", 8) == 0) {
+        if (clearMboxTopic[0]) Network_PublishEx(clearMboxTopic, "", TRUE);
         return;
     }
     // 2. ACC|fromTag|fromName
@@ -1040,8 +1170,10 @@ void Friends_HandleNetworkMessage(const char *topic, const char *payload) {
             int idx = FindFriendIndexByTagW(wTag);
             if (idx < 0 && g_friendCount < MAX_FRIENDS) {
                 idx = g_friendCount++;
+                memset(&g_friends[idx], 0, sizeof(FriendItem));
                 wcsncpy(g_friends[idx].tag, wTag, 31);
                 wcsncpy(g_friends[idx].name, wName[0] ? wName : wTag, 63);
+                g_friends[idx].jamPref = ConsumePendingJamPrefLocked(wTag);
                 Friends_Save();
             }
             if (idx >= 0) {
@@ -1057,6 +1189,7 @@ void Friends_HandleNetworkMessage(const char *topic, const char *payload) {
                 }
                 SendPongToTag(wTag);
             }
+            if (clearMboxTopic[0]) Network_PublishEx(clearMboxTopic, "", TRUE);
         }
     }
     // 3. PING|fromTag|fromName

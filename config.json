@@ -1,7 +1,12 @@
 {
   "last_folder": "C:\\spotify",
-  "volume": 80,
+  "volume": 20,
   "shuffle": 0,
   "repeat": 0,
-  "jam_keep_downloads": 1
+  "jam_keep_downloads": 0,
+  "light_theme": 0,
+  "sidebar_collapsed": 0,
+  "sync_code": "CWHTHHST",
+  "sync_auto_download": 1,
+  "sync_paired_at": 1796236682
 }

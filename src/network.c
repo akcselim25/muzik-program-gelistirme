@@ -8,9 +8,9 @@
 
 #define BROKER_COUNT    2
 #define BROKER_PORT     "1883"
-#define MAX_TOPICS      40
+#define MAX_TOPICS      96
 #define DEDUP_SLOTS     32
-#define DEDUP_WINDOW_MS 900
+#define DEDUP_WINDOW_MS 450
 
 typedef struct {
     const char *host;
@@ -88,7 +88,7 @@ static BOOL RawConnect(SOCKET s, const char *clientId) {
     pkt[idx++] = 'M';  pkt[idx++] = 'Q'; pkt[idx++] = 'T'; pkt[idx++] = 'T';
     pkt[idx++] = 0x04; // MQTT 3.1.1
     pkt[idx++] = 0x02; // Clean Session
-    pkt[idx++] = 0x00; pkt[idx++] = 0x1E; // 30s KeepAlive
+    pkt[idx++] = 0x00; pkt[idx++] = 0x3C; // 60s KeepAlive (daha az uyanma & 0% CPU)
     pkt[idx++] = (unsigned char)(cidLen >> 8);
     pkt[idx++] = (unsigned char)(cidLen & 0xFF);
     memcpy(&pkt[idx], clientId, cidLen);
@@ -102,7 +102,7 @@ static BOOL RawConnect(SOCKET s, const char *clientId) {
     unsigned char connack[4] = {0};
     if (RecvExact(s, connack, 4) != 4) return FALSE;
 
-    rcvTimeout = 0;
+    rcvTimeout = 6000;
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char*)&rcvTimeout, sizeof(rcvTimeout));
 
     return (connack[0] == 0x20 && connack[3] == 0x00);
@@ -273,6 +273,8 @@ static SOCKET ConnectToHost(const char *host, const char *port) {
 
     mode = 0;
     ioctlsocket(s, FIONBIO, &mode);
+    DWORD sndTo = 1200;
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (const char*)&sndTo, sizeof(sndTo));
     return s;
 }
 
@@ -297,50 +299,73 @@ static DWORD WINAPI BrokerThreadProc(LPVOID lpParam) {
 
         SOCKET s = ConnectToHost(slot->host, BROKER_PORT);
         if (s == INVALID_SOCKET) {
-            for (int w = 0; w < 25 && g_running; w++) Sleep(100);
+            for (int w = 0; w < 9 && g_running; w++) Sleep(100);
             continue;
         }
 
         if (!RawConnect(s, clientCid)) {
             closesocket(s);
-            for (int w = 0; w < 25 && g_running; w++) Sleep(100);
+            for (int w = 0; w < 9 && g_running; w++) Sleep(100);
             continue;
         }
 
+        BOOL subOk = TRUE;
         EnterCriticalSection(&g_cs);
         slot->sock = s;
         slot->connected = TRUE;
         for (int i = 0; i < g_topicCount; i++) {
-            RawSendSubscribe(s, g_topics[i]);
+            if (!RawSendSubscribe(s, g_topics[i])) {
+                subOk = FALSE;
+                break;
+            }
+        }
+        if (!subOk) {
+            slot->connected = FALSE;
+            slot->sock = INVALID_SOCKET;
+            shutdown(s, SD_BOTH);
+            closesocket(s);
         }
         LeaveCriticalSection(&g_cs);
+
+        if (!subOk) {
+            for (int w = 0; w < 9 && g_running; w++) Sleep(100);
+            continue;
+        }
 
         NotifyEvent(NET_EVENT_CONNECTED, NULL, NULL);
 
         DWORD lastPing = GetTickCount();
+        DWORD pingWaitSince = 0;
 
         while (g_running) {
             fd_set readSet;
             FD_ZERO(&readSet);
             FD_SET(s, &readSet);
-            struct timeval tv = { 4, 0 };
+            struct timeval tv = { pingWaitSince != 0 ? 5 : 15, 0 };
 
             int sel = select(0, &readSet, NULL, NULL, &tv);
             if (sel == SOCKET_ERROR) break;
 
             DWORD now = GetTickCount();
-            if (now - lastPing >= 18000) {
+            if (pingWaitSince != 0 && (now - pingWaitSince) >= 6000) {
+                break; // Yanitsiz / yari-kopuk baglantiyi hizla dusur ve yeniden kur
+            }
+            if (now - lastPing >= 45000) {
                 EnterCriticalSection(&g_cs);
                 const char ping[2] = { (char)0xC0, 0x00 };
                 int sent = SendAll(s, ping, 2);
                 LeaveCriticalSection(&g_cs);
                 if (sent <= 0) break;
                 lastPing = now;
+                if (pingWaitSince == 0) pingWaitSince = now ? now : 1;
+                SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
             }
 
             if (sel > 0 && FD_ISSET(s, &readSet)) {
                 unsigned char header = 0;
                 if (recv(s, (char*)&header, 1, 0) <= 0) break;
+                pingWaitSince = 0;
+                lastPing = GetTickCount();
 
                 int remLen = 0;
                 int multiplier = 1;
@@ -440,7 +465,7 @@ BOOL Network_Init(HWND hWnd, const char *clientTag) {
         g_brokers[i].sock = INVALID_SOCKET;
         g_brokers[i].connected = FALSE;
         g_brokers[i].slotIndex = i;
-        g_brokers[i].hThread = CreateThread(NULL, 32 * 1024, BrokerThreadProc, &g_brokers[i], STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
+        g_brokers[i].hThread = CreateThread(NULL, 0, BrokerThreadProc, &g_brokers[i], 0, NULL);
         if (g_brokers[i].hThread) anyStarted = TRUE;
     }
     return anyStarted;
@@ -525,8 +550,11 @@ static void SanitizeTopic(const char *in, char *out, int maxLen) {
     int i = 0;
     for (; in[i] && i < maxLen - 1; i++) {
         char c = in[i];
-        if (c == '#' || c == '+') {
+        if (c == '#') {
             out[i] = '_';
+        } else if (c == '+') {
+            BOOL isWildcardSegment = (i > 0 && in[i - 1] == '/' && (in[i + 1] == '\0' || in[i + 1] == '/'));
+            out[i] = isWildcardSegment ? '+' : '_';
         } else {
             out[i] = c;
         }
@@ -547,6 +575,8 @@ BOOL Network_Subscribe(const char *topic) {
 
     char safeTopic[128] = {0};
     SanitizeTopic(topic, safeTopic, sizeof(safeTopic));
+    int topLen = (int)strlen(safeTopic);
+    if (topLen <= 0 || topLen > 200) return FALSE;
 
     EnterCriticalSection(&g_cs);
     BOOL found = FALSE;
@@ -563,7 +593,14 @@ BOOL Network_Subscribe(const char *topic) {
     BOOL ok = FALSE;
     for (int i = 0; i < BROKER_COUNT; i++) {
         if (g_brokers[i].connected && g_brokers[i].sock != INVALID_SOCKET) {
-            if (RawSendSubscribe(g_brokers[i].sock, safeTopic)) ok = TRUE;
+            if (RawSendSubscribe(g_brokers[i].sock, safeTopic)) {
+                ok = TRUE;
+            } else {
+                shutdown(g_brokers[i].sock, SD_BOTH);
+                closesocket(g_brokers[i].sock);
+                g_brokers[i].sock = INVALID_SOCKET;
+                g_brokers[i].connected = FALSE;
+            }
         }
     }
     LeaveCriticalSection(&g_cs);
@@ -575,6 +612,8 @@ BOOL Network_Unsubscribe(const char *topic) {
 
     char safeTopic[128] = {0};
     SanitizeTopic(topic, safeTopic, sizeof(safeTopic));
+    int topLen = (int)strlen(safeTopic);
+    if (topLen <= 0 || topLen > 200) return FALSE;
 
     EnterCriticalSection(&g_cs);
     for (int i = 0; i < g_topicCount; i++) {
@@ -590,7 +629,14 @@ BOOL Network_Unsubscribe(const char *topic) {
     BOOL ok = FALSE;
     for (int i = 0; i < BROKER_COUNT; i++) {
         if (g_brokers[i].connected && g_brokers[i].sock != INVALID_SOCKET) {
-            if (RawSendUnsubscribe(g_brokers[i].sock, safeTopic)) ok = TRUE;
+            if (RawSendUnsubscribe(g_brokers[i].sock, safeTopic)) {
+                ok = TRUE;
+            } else {
+                shutdown(g_brokers[i].sock, SD_BOTH);
+                closesocket(g_brokers[i].sock);
+                g_brokers[i].sock = INVALID_SOCKET;
+                g_brokers[i].connected = FALSE;
+            }
         }
     }
     LeaveCriticalSection(&g_cs);
@@ -602,12 +648,22 @@ BOOL Network_PublishEx(const char *topic, const char *payload, BOOL retain) {
 
     char safeTopic[128] = {0};
     SanitizeTopic(topic, safeTopic, sizeof(safeTopic));
+    int topLen = (int)strlen(safeTopic);
+    int payLen = (int)strlen(payload);
+    if (topLen <= 0 || (2 + topLen + payLen) > 4000) return FALSE;
 
     EnterCriticalSection(&g_cs);
     BOOL ok = FALSE;
     for (int i = 0; i < BROKER_COUNT; i++) {
         if (g_brokers[i].connected && g_brokers[i].sock != INVALID_SOCKET) {
-            if (RawPublish(g_brokers[i].sock, safeTopic, payload, retain)) ok = TRUE;
+            if (RawPublish(g_brokers[i].sock, safeTopic, payload, retain)) {
+                ok = TRUE;
+            } else {
+                shutdown(g_brokers[i].sock, SD_BOTH);
+                closesocket(g_brokers[i].sock);
+                g_brokers[i].sock = INVALID_SOCKET;
+                g_brokers[i].connected = FALSE;
+            }
         }
     }
     LeaveCriticalSection(&g_cs);

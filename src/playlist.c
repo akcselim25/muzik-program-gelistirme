@@ -356,10 +356,18 @@ static void FixHyphenatedNameW(wchar_t *str, int maxLen) {
     str[maxLen - 1] = L'\0';
 }
 
+static const wchar_t* FindFileNameAnySlashW(const wchar_t *path) {
+    if (!path) return L"";
+    const wchar_t *p1 = wcsrchr(path, L'\\');
+    const wchar_t *p2 = wcsrchr(path, L'/');
+    const wchar_t *slash = (p1 && p2) ? ((p1 > p2) ? p1 : p2) : (p1 ? p1 : p2);
+    return slash ? (slash + 1) : path;
+}
+
 void Playlist_CleanTitle(const wchar_t *path, wchar_t *outTitle, int maxLen) {
     if (!path || !path[0] || !outTitle || maxLen <= 0) return;
 
-    const wchar_t *fileName = PathFindFileNameW(path);
+    const wchar_t *fileName = FindFileNameAnySlashW(path);
     wchar_t buf[512];
     wcsncpy(buf, fileName, 511);
     buf[511] = L'\0';
@@ -635,7 +643,12 @@ static void ExtractYtIdFromUrlW(const wchar_t *url, wchar_t *outId) {
     }
 }
 
-int Playlist_ImportSmart(const wchar_t *filePath, MissingPlaylistTrack *outMissing, int maxMissing, int *outMissingCount) {
+int Playlist_ImportSmartEx(const wchar_t *filePath,
+                           wchar_t *outPlaylistName, int nameCap,
+                           int *outMatchedIndices, int maxMatched, int *outMatchedCount,
+                           MissingPlaylistTrack *outMissing, int maxMissing, int *outMissingCount) {
+    if (outPlaylistName && nameCap > 0) outPlaylistName[0] = L'\0';
+    if (outMatchedCount) *outMatchedCount = 0;
     if (outMissingCount) *outMissingCount = 0;
     if (!filePath || !filePath[0]) return 0;
 
@@ -667,7 +680,16 @@ int Playlist_ImportSmart(const wchar_t *filePath, MissingPlaylistTrack *outMissi
         if (len <= 0) continue;
 
         if (s[0] == L'#') {
-            if (_wcsnicmp(s, L"#EXTAURNS:YTID=", 15) == 0) {
+            if (outPlaylistName && nameCap > 1 && !outPlaylistName[0] &&
+                (_wcsnicmp(s, L"#PLAYLIST:", 10) == 0 || _wcsnicmp(s, L"#EXTAURNS:NAME=", 15) == 0)) {
+                const wchar_t *nStr = (_wcsnicmp(s, L"#PLAYLIST:", 10) == 0) ? (s + 10) : (s + 15);
+                while (*nStr == L' ' || *nStr == L'\t') nStr++;
+                if (*nStr) {
+                    wcsncpy(outPlaylistName, nStr, nameCap - 1);
+                    outPlaylistName[nameCap - 1] = L'\0';
+                    StrTrimW(outPlaylistName, L" \t\r\n");
+                }
+            } else if (_wcsnicmp(s, L"#EXTAURNS:YTID=", 15) == 0) {
                 const wchar_t *idStr = s + 15;
                 if (wcslen(idStr) == 11) {
                     wcsncpy(pendingYtId, idStr, 11);
@@ -685,7 +707,7 @@ int Playlist_ImportSmart(const wchar_t *filePath, MissingPlaylistTrack *outMissi
         }
 
         BOOL isUrl = (_wcsnicmp(s, L"http://", 7) == 0 || _wcsnicmp(s, L"https://", 8) == 0);
-        BOOL resolvedLocally = FALSE;
+        int matchedIdx = -1;
 
         if (!isUrl) {
             wchar_t fullPath[MAX_PATH];
@@ -698,14 +720,15 @@ int Playlist_ImportSmart(const wchar_t *filePath, MissingPlaylistTrack *outMissi
 
             DWORD attr = GetFileAttributesW(fullPath);
             if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
-                if (Playlist_Add(fullPath) >= 0) {
+                int idx = Playlist_Add(fullPath);
+                if (idx >= 0) {
                     added++;
+                    matchedIdx = idx;
                 }
-                resolvedLocally = TRUE;
             }
         }
 
-        if (!resolvedLocally) {
+        if (matchedIdx < 0) {
             if (!pendingYtId[0]) {
                 if (isUrl) ExtractYtIdFromUrlW(s, pendingYtId);
                 else Playlist_ExtractYouTubeId(s, pendingYtId, 16);
@@ -722,6 +745,7 @@ int Playlist_ImportSmart(const wchar_t *filePath, MissingPlaylistTrack *outMissi
             int existingIdx = Playlist_FindBestMatch(pendingTitle, pendingYtId);
             if (existingIdx >= 0) {
                 added++;
+                matchedIdx = existingIdx;
             } else if ((pendingTitle[0] || pendingYtId[0]) && outMissing && outMissingCount && *outMissingCount < maxMissing) {
                 BOOL dup = FALSE;
                 for (int k = 0; k < *outMissingCount; k++) {
@@ -744,20 +768,62 @@ int Playlist_ImportSmart(const wchar_t *filePath, MissingPlaylistTrack *outMissi
             }
         }
 
+        if (matchedIdx >= 0 && outMatchedIndices && outMatchedCount && *outMatchedCount < maxMatched) {
+            BOOL dupMatch = FALSE;
+            for (int k = 0; k < *outMatchedCount; k++) {
+                if (outMatchedIndices[k] == matchedIdx) { dupMatch = TRUE; break; }
+            }
+            if (!dupMatch) {
+                outMatchedIndices[(*outMatchedCount)++] = matchedIdx;
+            }
+        }
+
         pendingTitle[0] = L'\0';
         pendingYtId[0]  = L'\0';
     }
 
     fclose(f);
+
+    if (outPlaylistName && nameCap > 1 && !outPlaylistName[0]) {
+        const wchar_t *fn = PathFindFileNameW(filePath);
+        if (fn && fn[0]) {
+            wcsncpy(outPlaylistName, fn, nameCap - 1);
+            outPlaylistName[nameCap - 1] = L'\0';
+            PathRemoveExtensionW(outPlaylistName);
+            StrTrimW(outPlaylistName, L" \t\r\n");
+        }
+    }
     return added;
 }
 
-int Playlist_ExportSmart(const wchar_t *filePath) {
+int Playlist_ImportSmart(const wchar_t *filePath, MissingPlaylistTrack *outMissing, int maxMissing, int *outMissingCount) {
+    return Playlist_ImportSmartEx(filePath, NULL, 0, NULL, 0, NULL, outMissing, maxMissing, outMissingCount);
+}
+
+int Playlist_ExportSmartEx(const wchar_t *filePath, const wchar_t *playlistName, const int *indices, int indexCount) {
     FILE *f = _wfopen(filePath, L"wt, ccs=UTF-8");
     if (!f) return 0;
 
     fwprintf(f, L"#EXTM3U\n");
-    for (int i = 0; i < g_count; i++) {
+    if (playlistName && playlistName[0]) {
+        wchar_t cleanName[128] = {0};
+        int pos = 0;
+        for (int i = 0; playlistName[i] && pos < 126; i++) {
+            wchar_t c = playlistName[i];
+            if (c == L'\r' || c == L'\n') cleanName[pos++] = L' ';
+            else cleanName[pos++] = c;
+        }
+        cleanName[pos] = L'\0';
+        StrTrimW(cleanName, L" \t");
+        if (cleanName[0]) {
+            fwprintf(f, L"#PLAYLIST:%ls\n", cleanName);
+        }
+    }
+
+    int total = indices ? indexCount : g_count;
+    for (int k = 0; k < total; k++) {
+        int i = indices ? indices[k] : k;
+        if (i < 0 || i >= g_count) continue;
         wchar_t ytId[16] = {0};
         Playlist_ExtractYouTubeId(g_items[i].filePath, ytId, 16);
         if (ytId[0]) {
@@ -768,6 +834,10 @@ int Playlist_ExportSmart(const wchar_t *filePath) {
     }
     fclose(f);
     return 1;
+}
+
+int Playlist_ExportSmart(const wchar_t *filePath) {
+    return Playlist_ExportSmartEx(filePath, NULL, NULL, 0);
 }
 
 int Playlist_FindByPrefix(wchar_t prefixChar, int startIndex) {
@@ -816,7 +886,16 @@ void Playlist_ExtractYouTubeId(const wchar_t *filePath, wchar_t *outId, int maxL
     outId[0] = L'\0';
     if (!filePath || !filePath[0] || maxLen < 12) return;
 
-    const wchar_t *fn = PathFindFileNameW(filePath);
+    if (wcsncmp(filePath, L"aurns://yt/", 11) == 0) {
+        const wchar_t *idStart = filePath + 11;
+        if (LooksLikeYouTubeId(idStart, 11, L'[')) {
+            wcsncpy(outId, idStart, 11);
+            outId[11] = L'\0';
+            return;
+        }
+    }
+
+    const wchar_t *fn = FindFileNameAnySlashW(filePath);
     const wchar_t *p = fn;
     while (*p) {
         if (*p == L'[' || *p == L'(') {
@@ -897,7 +976,12 @@ static int SplitFoldedTokens(const wchar_t *folded, wchar_t tokens[][48], int ma
         BOOL skip = FALSE;
         if (skipEditionWords) {
             if (wcscmp(tok, L"feat") == 0 || wcscmp(tok, L"ft") == 0 ||
-                wcscmp(tok, L"ile") == 0 || wcscmp(tok, L"ve") == 0) {
+                wcscmp(tok, L"ile") == 0 || wcscmp(tok, L"ve") == 0 ||
+                wcscmp(tok, L"official") == 0 || wcscmp(tok, L"video") == 0 ||
+                wcscmp(tok, L"audio") == 0 || wcscmp(tok, L"lyric") == 0 ||
+                wcscmp(tok, L"lyrics") == 0 || wcscmp(tok, L"klip") == 0 ||
+                wcscmp(tok, L"resmi") == 0 || wcscmp(tok, L"music") == 0 ||
+                wcscmp(tok, L"hd") == 0 || wcscmp(tok, L"4k") == 0) {
                 skip = TRUE;
             }
         }
@@ -920,21 +1004,31 @@ static BOOL SongTokensEquivalent(const wchar_t *songA, const wchar_t *songB) {
     int nB = SplitFoldedTokens(songB, tokB, 16, TRUE);
     if (nA == 0 || nB == 0) return FALSE;
 
-    // Kısa olan tarafın TÜM kelimeleri uzun olan tarafta tam kelime olarak bulunmalı
-    // ve kelime sayısı farkı en fazla 2 olmalı (ör: "mavi mavi" vs "mavi mavi akustik")
-    if (abs(nA - nB) > 2) return FALSE;
+    // Katı simetrik kelime eşitliği: Remix / Mashup / Milli / Slowed gibi farklı sürümleri
+    // asla orijinal şarkıyla aynı saymaz (gürültü etiketleri SplitFoldedTokens tarafından ayıklanır).
+    if (nA != nB) return FALSE;
 
-    int minN = (nA < nB) ? nA : nB;
-    int matched = 0;
     for (int i = 0; i < nA; i++) {
+        BOOL found = FALSE;
         for (int j = 0; j < nB; j++) {
             if (wcscmp(tokA[i], tokB[j]) == 0) {
-                matched++;
+                found = TRUE;
                 break;
             }
         }
+        if (!found) return FALSE;
     }
-    return (matched >= minN);
+    for (int j = 0; j < nB; j++) {
+        BOOL found = FALSE;
+        for (int i = 0; i < nA; i++) {
+            if (wcscmp(tokA[i], tokB[j]) == 0) {
+                found = TRUE;
+                break;
+            }
+        }
+        if (!found) return FALSE;
+    }
+    return TRUE;
 }
 
 static BOOL ArtistTokensShareIdentity(const wchar_t *artA, const wchar_t *artB) {
@@ -961,6 +1055,7 @@ int Playlist_FindBestMatch(const wchar_t *targetTitle, const wchar_t *targetYtId
     // 1. Katman: YouTube 11 haneli Video ID tam eşleşmesi (%100 kesinlik)
     if (targetYtId && wcslen(targetYtId) == 11) {
         for (int i = 0; i < g_count; i++) {
+            if (Playlist_IsOnlineKey(g_items[i].filePath)) continue;
             wchar_t itemYtId[16] = {0};
             Playlist_ExtractYouTubeId(g_items[i].filePath, itemYtId, 16);
             if (itemYtId[0] && wcscmp(itemYtId, targetYtId) == 0) {
@@ -977,10 +1072,12 @@ int Playlist_FindBestMatch(const wchar_t *targetTitle, const wchar_t *targetYtId
     if (!tFoldFull[0]) return -1;
 
     for (int i = 0; i < g_count; i++) {
+        if (Playlist_IsOnlineKey(g_items[i].filePath)) continue;
         if (_wcsicmp(g_items[i].title, targetTitle) == 0) return i;
     }
 
     for (int i = 0; i < g_count; i++) {
+        if (Playlist_IsOnlineKey(g_items[i].filePath)) continue;
         wchar_t cFoldFull[256];
         FoldForMatchW(g_items[i].title, cFoldFull, 256);
         if (wcscmp(cFoldFull, tFoldFull) == 0) return i;
@@ -997,6 +1094,7 @@ int Playlist_FindBestMatch(const wchar_t *targetTitle, const wchar_t *targetYtId
     int bestScore = 0;
 
     for (int i = 0; i < g_count; i++) {
+        if (Playlist_IsOnlineKey(g_items[i].filePath)) continue;
         wchar_t cArtRaw[128], cSongRaw[128];
         wchar_t cArt[128], cSong[128];
         Playlist_SplitArtistSong(g_items[i].title, cArtRaw, 128, cSongRaw, 128);
@@ -1032,6 +1130,60 @@ int Playlist_FindBestMatch(const wchar_t *targetTitle, const wchar_t *targetYtId
     return (bestScore >= 800) ? bestIdx : -1;
 }
 
+int Playlist_FindExactForYoutube(const wchar_t *targetTitle, const wchar_t *targetYtId) {
+    if (g_count <= 0) return -1;
+    BOOL hasTargetYt = (targetYtId && wcslen(targetYtId) == 11);
+
+    // 1. Katman: 11 haneli YouTube Video ID birebir eşleşmesi (%100 kesinlik)
+    if (hasTargetYt) {
+        for (int i = 0; i < g_count; i++) {
+            if (Playlist_IsOnlineKey(g_items[i].filePath)) continue;
+            wchar_t itemYtId[16] = {0};
+            Playlist_ExtractYouTubeId(g_items[i].filePath, itemYtId, 16);
+            if (itemYtId[0] && wcscmp(itemYtId, targetYtId) == 0) {
+                return i;
+            }
+        }
+    }
+
+    if (!targetTitle || !targetTitle[0]) return -1;
+    wchar_t tFoldFull[256];
+    FoldForMatchW(targetTitle, tFoldFull, 256);
+    if (!tFoldFull[0]) return -1;
+
+    wchar_t tArtRaw[128], tSongRaw[128], tArt[128], tSong[128];
+    Playlist_SplitArtistSong(targetTitle, tArtRaw, 128, tSongRaw, 128);
+    FoldForMatchW(tArtRaw, tArt, 128);
+    FoldForMatchW(tSongRaw, tSong, 128);
+
+    // 2. Katman: YALNIZCA [ytId] taşımayan yerel MP3/M4A dosyaları için katı başlık eşleşmesi.
+    // Farklı bir 11 haneli YouTube ID'sine sahip yerel dosya ASLA başka bir YouTube videosuyla eşleştirilmez!
+    for (int i = 0; i < g_count; i++) {
+        if (Playlist_IsOnlineKey(g_items[i].filePath)) continue;
+        if (hasTargetYt) {
+            wchar_t itemYtId[16] = {0};
+            Playlist_ExtractYouTubeId(g_items[i].filePath, itemYtId, 16);
+            if (itemYtId[0]) continue; // Farklı YouTube videosu -> farklı sürüm/remix, kesinlikle eşleşme!
+        }
+
+        wchar_t cFoldFull[256];
+        FoldForMatchW(g_items[i].title, cFoldFull, 256);
+        if (cFoldFull[0] && wcscmp(cFoldFull, tFoldFull) == 0) return i;
+
+        wchar_t cArtRaw[128], cSongRaw[128], cArt[128], cSong[128];
+        Playlist_SplitArtistSong(g_items[i].title, cArtRaw, 128, cSongRaw, 128);
+        FoldForMatchW(cArtRaw, cArt, 128);
+        FoldForMatchW(cSongRaw, cSong, 128);
+
+        if (tArt[0] && cArt[0]) {
+            if (SongTokensEquivalent(tSong, cSong) && SongTokensEquivalent(tArt, cArt)) {
+                return i;
+            }
+        }
+    }
+    return -1;
+}
+
 BOOL Playlist_IsSameTrack(int index, const wchar_t *targetTitle, const wchar_t *targetYtId) {
     if (index < 0 || index >= g_count) return FALSE;
     if (targetYtId && wcslen(targetYtId) == 11) {
@@ -1058,8 +1210,235 @@ BOOL Playlist_MatchesQuery(int index, const wchar_t *query) {
     wchar_t fTitle[256], fQuery[128];
     FoldForMatchW(g_items[index].title, fTitle, 256);
     FoldForMatchW(query, fQuery, 128);
-    if (fQuery[0] && fTitle[0] && wcsstr(fTitle, fQuery) != NULL) {
-        return TRUE;
+    if (!fQuery[0] || !fTitle[0]) return FALSE;
+    if (wcsstr(fTitle, fQuery) != NULL) return TRUE;
+
+    // Kelime sirasi farkli veya "sanatci sarki" seklinde aramalarda tum kelimeleri dogrula
+    int tokCount = 0;
+    wchar_t *p = fQuery;
+    while (*p) {
+        while (*p == L' ') p++;
+        if (!*p) break;
+        wchar_t *start = p;
+        while (*p && *p != L' ') p++;
+        if (*p) *p++ = L'\0';
+        if (wcsstr(fTitle, start) == NULL) return FALSE;
+        tokCount++;
     }
-    return FALSE;
+    return (tokCount > 0);
+}
+
+// =============================================================================
+// INDIRMEDEN CALMA LISTESINE EKLENEN CEVRIMICI PARCA ANAHTARLARI
+// =============================================================================
+
+BOOL Playlist_IsOnlineKey(const wchar_t *path) {
+    if (!path || !path[0]) return FALSE;
+    return (wcsncmp(path, L"aurns://yt/", 11) == 0 || wcsncmp(path, L"aurns://sp/", 11) == 0);
+}
+
+static void SanitizeOnlineKeyTextW(const wchar_t *raw, wchar_t *out, int maxLen) {
+    if (!out || maxLen <= 0) return;
+    out[0] = L'\0';
+    if (!raw) return;
+    int w = 0;
+    for (int i = 0; raw[i] && w < maxLen - 1; i++) {
+        wchar_t c = raw[i];
+        if (c == L'|' || c == L'\r' || c == L'\n' || c == L'\t') c = L' ';
+        out[w++] = c;
+    }
+    out[w] = L'\0';
+    StrTrimW(out, L" ");
+}
+
+void Playlist_FormatOnlineYtKey(const wchar_t *ytId, const wchar_t *title, wchar_t *outKey, int maxLen) {
+    if (!outKey || maxLen < 24) return;
+    outKey[0] = L'\0';
+    if (!ytId || wcslen(ytId) != 11) return;
+    wchar_t clean[200] = {0};
+    SanitizeOnlineKeyTextW(title && title[0] ? title : ytId, clean, 200);
+    _snwprintf(outKey, maxLen - 1, L"aurns://yt/%ls|%ls", ytId, clean[0] ? clean : ytId);
+    outKey[maxLen - 1] = L'\0';
+}
+
+void Playlist_FormatOnlineSpKey(const wchar_t *artist, const wchar_t *title, wchar_t *outKey, int maxLen) {
+    if (!outKey || maxLen < 24) return;
+    outKey[0] = L'\0';
+    wchar_t cleanArt[100] = {0}, cleanTitle[140] = {0};
+    SanitizeOnlineKeyTextW(artist, cleanArt, 100);
+    SanitizeOnlineKeyTextW(title, cleanTitle, 140);
+    if (!cleanTitle[0] && !cleanArt[0]) return;
+    if (cleanArt[0] && cleanTitle[0]) {
+        _snwprintf(outKey, maxLen - 1, L"aurns://sp/%ls - %ls", cleanArt, cleanTitle);
+    } else {
+        _snwprintf(outKey, maxLen - 1, L"aurns://sp/%ls", cleanTitle[0] ? cleanTitle : cleanArt);
+    }
+    outKey[maxLen - 1] = L'\0';
+}
+
+BOOL Playlist_ParseOnlineKey(const wchar_t *key, wchar_t *outYtId, int ytIdCap, wchar_t *outTitle, int titleCap) {
+    if (outYtId && ytIdCap > 0) outYtId[0] = L'\0';
+    if (outTitle && titleCap > 0) outTitle[0] = L'\0';
+    if (!Playlist_IsOnlineKey(key)) return FALSE;
+
+    if (wcsncmp(key, L"aurns://yt/", 11) == 0) {
+        const wchar_t *rest = key + 11;
+        const wchar_t *pipe = wcschr(rest, L'|');
+        if (pipe && (pipe - rest) == 11) {
+            if (outYtId && ytIdCap >= 12) {
+                wcsncpy(outYtId, rest, 11);
+                outYtId[11] = L'\0';
+            }
+            if (outTitle && titleCap > 1) {
+                wcsncpy(outTitle, pipe + 1, (size_t)(titleCap - 1));
+                outTitle[titleCap - 1] = L'\0';
+                StrTrimW(outTitle, L" ");
+            }
+            return TRUE;
+        }
+        return FALSE;
+    }
+
+    // aurns://sp/<Artist - Title>
+    const wchar_t *rest = key + 11;
+    if (!rest[0]) return FALSE;
+    if (outTitle && titleCap > 1) {
+        wcsncpy(outTitle, rest, (size_t)(titleCap - 1));
+        outTitle[titleCap - 1] = L'\0';
+        StrTrimW(outTitle, L" ");
+    }
+    return TRUE;
+}
+
+int Playlist_EnsureOnlineItem(const wchar_t *onlineKey) {
+    if (!Playlist_IsOnlineKey(onlineKey)) return -1;
+    for (int i = 0; i < g_count; i++) {
+        if (_wcsicmp(g_items[i].filePath, onlineKey) == 0) return i;
+    }
+    if (g_count >= g_capacity) {
+        int newCap = (g_capacity == 0) ? 256 : g_capacity * 2;
+        PlaylistItem *newItems = (PlaylistItem*)realloc(g_items, (size_t)newCap * sizeof(PlaylistItem));
+        if (!newItems) return -1;
+        g_items = newItems;
+        g_capacity = newCap;
+    }
+    int idx = g_count++;
+    wcsncpy(g_items[idx].filePath, onlineKey, MAX_PATH - 1);
+    g_items[idx].filePath[MAX_PATH - 1] = L'\0';
+
+    wchar_t ytId[16] = {0}, parsedTitle[MAX_PATH] = {0};
+    if (Playlist_ParseOnlineKey(onlineKey, ytId, 16, parsedTitle, MAX_PATH) && parsedTitle[0]) {
+        wcsncpy(g_items[idx].title, parsedTitle, MAX_PATH - 1);
+        g_items[idx].title[MAX_PATH - 1] = L'\0';
+    } else {
+        wcsncpy(g_items[idx].title, onlineKey, MAX_PATH - 1);
+        g_items[idx].title[MAX_PATH - 1] = L'\0';
+    }
+    return idx;
+}
+
+int Playlist_ResolveImportedEntry(const wchar_t *rawEntry,
+                                  BOOL convertMissingToOnline,
+                                  wchar_t *outResolvedPath, int resolvedCap,
+                                  MissingPlaylistTrack *outMissing) {
+    if (outResolvedPath && resolvedCap > 0) outResolvedPath[0] = L'\0';
+    if (outMissing) memset(outMissing, 0, sizeof(*outMissing));
+    if (!rawEntry || !rawEntry[0]) return 0;
+
+    if (Playlist_IsOnlineKey(rawEntry)) {
+        wchar_t ytId[16] = {0}, title[256] = {0};
+        Playlist_ParseOnlineKey(rawEntry, ytId, 16, title, 256);
+        int matchIdx = ytId[0]
+            ? Playlist_FindExactForYoutube(title, ytId)
+            : Playlist_FindBestMatch(title, L"");
+        if (matchIdx >= 0) {
+            const PlaylistItem *it = Playlist_Get(matchIdx);
+            if (it && it->filePath[0]) {
+                if (outResolvedPath && resolvedCap > 0) {
+                    wcsncpy(outResolvedPath, it->filePath, (size_t)(resolvedCap - 1));
+                    outResolvedPath[resolvedCap - 1] = L'\0';
+                }
+                return 1;
+            }
+        }
+        if (convertMissingToOnline) {
+            if (outResolvedPath && resolvedCap > 0) {
+                wcsncpy(outResolvedPath, rawEntry, (size_t)(resolvedCap - 1));
+                outResolvedPath[resolvedCap - 1] = L'\0';
+            }
+            return 2;
+        }
+        if (outMissing) {
+            const wchar_t *useTitle = title[0] ? title : rawEntry;
+            wcsncpy(outMissing->title, useTitle, 255);
+            outMissing->title[255] = L'\0';
+            wcsncpy(outMissing->ytId, ytId, 15);
+            outMissing->ytId[15] = L'\0';
+        }
+        return 0;
+    }
+
+    DWORD attr = GetFileAttributesW(rawEntry);
+    if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+        Playlist_Add(rawEntry);
+        if (outResolvedPath && resolvedCap > 0) {
+            wcsncpy(outResolvedPath, rawEntry, (size_t)(resolvedCap - 1));
+            outResolvedPath[resolvedCap - 1] = L'\0';
+        }
+        return 1;
+    }
+
+    BOOL isUrl = (_wcsnicmp(rawEntry, L"http://", 7) == 0 || _wcsnicmp(rawEntry, L"https://", 8) == 0);
+    wchar_t ytId[16] = {0}, title[256] = {0};
+    if (isUrl) ExtractYtIdFromUrlW(rawEntry, ytId);
+    else Playlist_ExtractYouTubeId(rawEntry, ytId, 16);
+
+    if (!isUrl) {
+        Playlist_CleanTitle(rawEntry, title, 256);
+    }
+    if (!title[0] && ytId[0]) {
+        _snwprintf(title, 255, L"YouTube Par\x00E7" L"as\x0131 (%ls)", ytId);
+        title[255] = L'\0';
+    }
+
+    int matchIdx = ytId[0]
+        ? Playlist_FindExactForYoutube(title, ytId)
+        : Playlist_FindBestMatch(title, L"");
+    if (matchIdx >= 0) {
+        const PlaylistItem *it = Playlist_Get(matchIdx);
+        if (it && it->filePath[0]) {
+            if (outResolvedPath && resolvedCap > 0) {
+                wcsncpy(outResolvedPath, it->filePath, (size_t)(resolvedCap - 1));
+                outResolvedPath[resolvedCap - 1] = L'\0';
+            }
+            return 1;
+        }
+    }
+
+    if (convertMissingToOnline) {
+        wchar_t key[MAX_PATH] = {0};
+        if (ytId[0]) {
+            Playlist_FormatOnlineYtKey(ytId, title, key, MAX_PATH);
+        } else if (title[0]) {
+            wchar_t artist[128] = {0}, song[128] = {0};
+            Playlist_SplitArtistSong(title, artist, 128, song, 128);
+            Playlist_FormatOnlineSpKey(artist, song, key, MAX_PATH);
+        }
+        if (key[0]) {
+            if (outResolvedPath && resolvedCap > 0) {
+                wcsncpy(outResolvedPath, key, (size_t)(resolvedCap - 1));
+                outResolvedPath[resolvedCap - 1] = L'\0';
+            }
+            return 2;
+        }
+        return 0;
+    }
+
+    if (outMissing && (title[0] || ytId[0])) {
+        wcsncpy(outMissing->title, title, 255);
+        outMissing->title[255] = L'\0';
+        wcsncpy(outMissing->ytId, ytId, 15);
+        outMissing->ytId[15] = L'\0';
+    }
+    return 0;
 }
