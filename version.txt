@@ -1,6 +1,5 @@
-1.9.0
-https://aurns.pages.dev/Aurns.apk
-- Spotify Çalma Listesi İçe Aktarma (PC & APK): Spotify linkini yapıştır; ister indirerek ekle, ister indirmeden direkt akış olarak listeye ekleyip anında çal!
-- İndirmeden Listeye Ekleme (+ Liste): Arama sonuçlarını indirmeden doğrudan istediğin çalma listesine ekle ve istediğin an tek tıkla çal veya indir.
-- Anında Akış Hızlandırma: Çoklu M4A aday yedeklemesi, 200 ms tampon başlangıcı, TCP_NODELAY ve sonraki parça ön-çözümlemesiyle hatasız ve anında başlatma.
-- En Hafif PC Mimarisi: Müzik çalmıyorken sıfır gereksiz arka plan ağ/güncelleme/zamanlayıcı — boşta ~0.11 MB RAM ve %0 CPU tüketimi!
+1.4.2
+https://aurns.akcselim525.workers.dev/Aurns.apk
+- Kalıcı Kullanıcı Adı & Anlık İsim Senkronizasyonu: İsminizi değiştirdiğinizde arkadaşlarınızın listesinde adınız otomatik olarak anında güncellenir.
+- Sınırsız Kişilik Canlı Jam Odası & Çökme Koruması: Çoklu katılımcılı Jam odası tam senkron ve kararlı hale getirildi.
+- Menüde Yapımcı Muhammed Selim Akçelik İmzası eklendi.

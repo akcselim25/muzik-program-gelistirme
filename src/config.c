@@ -26,11 +26,6 @@ void Config_Load(AppConfig *cfg, const wchar_t *configPath) {
     cfg->shuffle = 0;
     cfg->repeat = 0;
     cfg->jamKeepDownloads = 1;
-    cfg->lightTheme = 0;
-    cfg->sidebarCollapsed = 0;
-    cfg->syncCode[0] = L'\0';
-    cfg->syncAutoDownload = 1;
-    cfg->syncPairedAt = 0;
 
     FILE *f = _wfopen(configPath, L"rb");
     if (!f) {
@@ -72,11 +67,12 @@ void Config_Load(AppConfig *cfg, const wchar_t *configPath) {
             if (quote1) {
                 char *quote2 = strchr(quote1 + 1, '\"');
                 if (quote2) {
+                    *quote2 = '\0';
                     char rawPath[MAX_PATH * 2] = {0};
                     char *srcPtr = quote1 + 1;
                     char *dstPtr = rawPath;
-                    while (srcPtr < quote2 && (dstPtr - rawPath < (int)sizeof(rawPath) - 1)) {
-                        if (*srcPtr == '\\' && (srcPtr + 1 < quote2) && *(srcPtr + 1) == '\\') {
+                    while (*srcPtr && (dstPtr - rawPath < (int)sizeof(rawPath) - 1)) {
+                        if (*srcPtr == '\\' && *(srcPtr + 1) == '\\') {
                             *dstPtr++ = '\\';
                             srcPtr += 2;
                         } else {
@@ -127,63 +123,6 @@ void Config_Load(AppConfig *cfg, const wchar_t *configPath) {
         }
     }
 
-    // "light_theme": 0 or 1
-    char *themeKey = strstr(buf, "\"light_theme\"");
-    if (themeKey) {
-        char *colon = strchr(themeKey, ':');
-        if (colon) {
-            cfg->lightTheme = atoi(colon + 1) ? 1 : 0;
-        }
-    }
-
-    // "sidebar_collapsed": 0 or 1
-    char *sideKey = strstr(buf, "\"sidebar_collapsed\"");
-    if (sideKey) {
-        char *colon = strchr(sideKey, ':');
-        if (colon) {
-            cfg->sidebarCollapsed = atoi(colon + 1) ? 1 : 0;
-        }
-    }
-
-    // "sync_code": "..."
-    char *syncKey = strstr(buf, "\"sync_code\"");
-    if (syncKey) {
-        char *colon = strchr(syncKey, ':');
-        if (colon) {
-            char *q1 = strchr(colon, '\"');
-            if (q1) {
-                char *q2 = strchr(q1 + 1, '\"');
-                if (q2 && q2 > q1 + 1) {
-                    char tmp[32] = {0};
-                    size_t n = (size_t)(q2 - (q1 + 1));
-                    if (n >= sizeof(tmp)) n = sizeof(tmp) - 1;
-                    memcpy(tmp, q1 + 1, n);
-                    tmp[n] = '\0';
-                    MultiByteToWideChar(CP_UTF8, 0, tmp, -1, cfg->syncCode, 16);
-                    cfg->syncCode[15] = L'\0';
-                }
-            }
-        }
-    }
-
-    // "sync_auto_download": 0 or 1
-    char *syncAutoKey = strstr(buf, "\"sync_auto_download\"");
-    if (syncAutoKey) {
-        char *colon = strchr(syncAutoKey, ':');
-        if (colon) {
-            cfg->syncAutoDownload = atoi(colon + 1) ? 1 : 0;
-        }
-    }
-
-    // "sync_paired_at": unix_seconds
-    char *syncAtKey = strstr(buf, "\"sync_paired_at\"");
-    if (syncAtKey) {
-        char *colon = strchr(syncAtKey, ':');
-        if (colon) {
-            cfg->syncPairedAt = _atoi64(colon + 1);
-        }
-    }
-
     free(buf);
 }
 
@@ -211,20 +150,12 @@ void Config_Save(const AppConfig *cfg, const wchar_t *configPath) {
     }
     *dst = '\0';
 
-    char utf8Sync[32] = {0};
-    WideCharToMultiByte(CP_UTF8, 0, cfg->syncCode, -1, utf8Sync, sizeof(utf8Sync) - 1, NULL, NULL);
-
     fprintf(f, "{\n");
     fprintf(f, "  \"last_folder\": \"%s\",\n", escapedFolder);
     fprintf(f, "  \"volume\": %d,\n", cfg->volume);
     fprintf(f, "  \"shuffle\": %d,\n", cfg->shuffle);
     fprintf(f, "  \"repeat\": %d,\n", cfg->repeat);
-    fprintf(f, "  \"jam_keep_downloads\": %d,\n", cfg->jamKeepDownloads);
-    fprintf(f, "  \"light_theme\": %d,\n", cfg->lightTheme);
-    fprintf(f, "  \"sidebar_collapsed\": %d,\n", cfg->sidebarCollapsed);
-    fprintf(f, "  \"sync_code\": \"%s\",\n", utf8Sync);
-    fprintf(f, "  \"sync_auto_download\": %d,\n", cfg->syncAutoDownload ? 1 : 0);
-    fprintf(f, "  \"sync_paired_at\": %lld\n", (long long)cfg->syncPairedAt);
+    fprintf(f, "  \"jam_keep_downloads\": %d\n", cfg->jamKeepDownloads);
     fprintf(f, "}\n");
 
     fclose(f);

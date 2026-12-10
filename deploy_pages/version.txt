@@ -1,6 +1,6 @@
-1.9.0
-https://aurns.pages.dev/Aurns.apk
-- Spotify Çalma Listesi İçe Aktarma (PC & APK): Spotify linkini yapıştır; ister indirerek ekle, ister indirmeden direkt akış olarak listeye ekleyip anında çal!
-- İndirmeden Listeye Ekleme (+ Liste): Arama sonuçlarını indirmeden doğrudan istediğin çalma listesine ekle ve istediğin an tek tıkla çal veya indir.
-- Anında Akış Hızlandırma: Çoklu M4A aday yedeklemesi, 200 ms tampon başlangıcı, TCP_NODELAY ve sonraki parça ön-çözümlemesiyle hatasız ve anında başlatma.
-- En Hafif PC Mimarisi: Müzik çalmıyorken sıfır gereksiz arka plan ağ/güncelleme/zamanlayıcı — boşta ~0.11 MB RAM ve %0 CPU tüketimi!
+1.8.0
+https://aurns.akcselim525.workers.dev/Aurns.apk
+- Doğrudan Jam Odası Başlatma: Hem PC hem Mobilde arkadaş daveti beklemeden tek tıkla oda oluşturabilme eklendi.
+- Sıfır Veri Kaybı (Kalıcı Liste & İstekler): Güncelleme ve yeniden başlatmalarda kullanıcı adı, çalma listesi sırası ve bekleyen istekler asla silinmez.
+- Birden Fazla Seçim & Temizleme: Şarkı listesinde çoklu seçim, toplu listeden kaldırma ve toplu cihazdan silme.
+- 6 Kanallı Turbo Hızlı İndirme & 0 FPS Drop: Dünyanın en hafif müzik oynatıcısı mimarisi.

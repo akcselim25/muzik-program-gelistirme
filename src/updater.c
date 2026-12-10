@@ -6,10 +6,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define PRIMARY_VERSION_URL  L"https://aurns.pages.dev/version.txt"
-#define FALLBACK_VERSION_URL L"https://aurns.akcselim525.workers.dev/version.txt"
-#define DEFAULT_EXE_URL      L"https://aurns.pages.dev/Aurns.exe"
-#define FALLBACK_EXE_URL     L"https://aurns.akcselim525.workers.dev/Aurns.exe"
+#define GITHUB_VERSION_URL L"https://aurns.akcselim525.workers.dev/version.txt"
+#define DEFAULT_EXE_URL    L"https://aurns.akcselim525.workers.dev/Aurns.exe"
 
 typedef struct {
     HWND hWnd;
@@ -23,87 +21,14 @@ typedef struct {
 
 static volatile LONG g_updateDownloading = 0;
 
-static const wchar_t* SkipVersionPrefix(const wchar_t *v) {
-    if (!v) return L"0";
-    while (*v == L' ' || *v == L'\t' || *v == L'v' || *v == L'V') {
-        v++;
-    }
-    return v;
-}
-
-int Updater_CompareVersions(const wchar_t *v1, const wchar_t *v2) {
+static int CompareVersions(const wchar_t *v1, const wchar_t *v2) {
     int maj1 = 0, min1 = 0, pat1 = 0;
     int maj2 = 0, min2 = 0, pat2 = 0;
-    swscanf(SkipVersionPrefix(v1), L"%d.%d.%d", &maj1, &min1, &pat1);
-    swscanf(SkipVersionPrefix(v2), L"%d.%d.%d", &maj2, &min2, &pat2);
+    swscanf(v1, L"%d.%d.%d", &maj1, &min1, &pat1);
+    swscanf(v2, L"%d.%d.%d", &maj2, &min2, &pat2);
     if (maj1 != maj2) return maj1 - maj2;
     if (min1 != min2) return min1 - min2;
     return pat1 - pat2;
-}
-
-BOOL Updater_HasValidPeHeader(const wchar_t *filePath) {
-    if (!filePath || !filePath[0]) return FALSE;
-    HANDLE hFile = CreateFileW(filePath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (hFile == INVALID_HANDLE_VALUE) return FALSE;
-    LARGE_INTEGER fileSize;
-    fileSize.QuadPart = 0;
-    BOOL sizeOk = GetFileSizeEx(hFile, &fileSize) && fileSize.QuadPart >= 50000;
-    BYTE hdr[2] = {0};
-    DWORD got = 0;
-    BOOL hdrOk = sizeOk && ReadFile(hFile, hdr, 2, &got, NULL) && got == 2 && hdr[0] == 'M' && hdr[1] == 'Z';
-    CloseHandle(hFile);
-    return hdrOk;
-}
-
-BOOL Updater_ParseVersionManifest(const char *utf8Text, const wchar_t *localVersion, UpdateInfo *outInfo) {
-    if (!utf8Text || !utf8Text[0] || !outInfo) return FALSE;
-    const char *src = utf8Text;
-    if ((unsigned char)src[0] == 0xEF && (unsigned char)src[1] == 0xBB && (unsigned char)src[2] == 0xBF) {
-        src += 3;
-    }
-
-    wchar_t wText[4096] = {0};
-    MultiByteToWideChar(CP_UTF8, 0, src, -1, wText, 4095);
-
-    wchar_t *ctx = NULL;
-    wchar_t *line1 = wcstok(wText, L"\r\n", &ctx);
-    if (!line1) return FALSE;
-    StrTrimW(line1, L" \t");
-    const wchar_t *verStart = SkipVersionPrefix(line1);
-    if (verStart[0] < L'0' || verStart[0] > L'9') return FALSE;
-
-    wcsncpy(outInfo->newVersion, verStart, 63);
-    outInfo->newVersion[63] = L'\0';
-    outInfo->downloadUrl[0] = L'\0';
-    outInfo->changelog[0] = L'\0';
-
-    wchar_t *line2 = wcstok(NULL, L"\r\n", &ctx);
-    if (line2) {
-        StrTrimW(line2, L" \t");
-        if (_wcsnicmp(line2, L"http", 4) == 0) {
-            wcsncpy(outInfo->downloadUrl, line2, 1023);
-            outInfo->downloadUrl[1023] = L'\0';
-        } else if (line2[0]) {
-            wcsncpy(outInfo->changelog, line2, 1020);
-            wcscat(outInfo->changelog, L"\n");
-        }
-    }
-
-    wchar_t *noteLine;
-    while ((noteLine = wcstok(NULL, L"\r\n", &ctx)) != NULL) {
-        if (wcslen(outInfo->changelog) + wcslen(noteLine) + 2 < 1020) {
-            wcscat(outInfo->changelog, noteLine);
-            wcscat(outInfo->changelog, L"\n");
-        }
-    }
-
-    if (outInfo->downloadUrl[0] == L'\0' || wcsstr(outInfo->downloadUrl, L".apk") != NULL) {
-        wcscpy(outInfo->downloadUrl, DEFAULT_EXE_URL);
-    }
-
-    outInfo->checkSuccess = TRUE;
-    outInfo->hasUpdate = (Updater_CompareVersions(outInfo->newVersion, localVersion ? localVersion : APP_VERSION_STR) > 0);
-    return TRUE;
 }
 
 static HINTERNET OpenHttpRequest(const wchar_t *url, HINTERNET *pSession, HINTERNET *pConnect) {
@@ -127,7 +52,7 @@ static HINTERNET OpenHttpRequest(const wchar_t *url, HINTERNET *pSession, HINTER
                                      WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!hSession) return NULL;
 
-    WinHttpSetTimeouts(hSession, 4000, 4000, 5000, 8000);
+    WinHttpSetTimeouts(hSession, 2000, 2000, 2000, 3000);
 
     HINTERNET hConnect = WinHttpConnect(hSession, host, uc.nPort, 0);
     if (!hConnect) {
@@ -135,7 +60,7 @@ static HINTERNET OpenHttpRequest(const wchar_t *url, HINTERNET *pSession, HINTER
         return NULL;
     }
 
-    DWORD flags = ((uc.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0) | WINHTTP_FLAG_REFRESH;
+    DWORD flags = (uc.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
     HINTERNET hRequest = WinHttpOpenRequest(hConnect, L"GET", path, NULL,
                                             WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
     if (!hRequest) {
@@ -254,11 +179,6 @@ static BOOL HttpDownloadToFileWithProgress(const wchar_t *url, const wchar_t *de
     WinHttpCloseHandle(hConnect);
     WinHttpCloseHandle(hSession);
 
-    // Sunucu Content-Length bildirdiyse yarim/kesik indirmeyi basarili sayma
-    if (ok && contentLen > 0 && totalDownloaded != contentLen) {
-        ok = FALSE;
-    }
-
     if (ok && IsWindow(hNotifyWnd)) {
         PostMessageW(hNotifyWnd, WM_APP_UPDATE_PROGRESS, 100, 0);
     }
@@ -275,21 +195,54 @@ static DWORD WINAPI CheckUpdateThread(LPVOID param) {
     if (!info) return 0;
     info->isManual = isManual;
 
-    static const wchar_t *checkUrls[2] = { PRIMARY_VERSION_URL, FALLBACK_VERSION_URL };
-    char utf8Buf[4096];
-    BOOL fetched = FALSE;
-    for (int u = 0; u < 2; u++) {
-        wchar_t urlWithTimestamp[1200];
-        _snwprintf(urlWithTimestamp, 1199, L"%s?t=%lu", checkUrls[u], (unsigned long)GetTickCount());
-        urlWithTimestamp[1199] = L'\0';
-        if (HttpDownloadTextUtf8(urlWithTimestamp, utf8Buf, sizeof(utf8Buf))) {
-            fetched = TRUE;
-            break;
-        }
-    }
+    wchar_t urlWithTimestamp[1200];
+    _snwprintf(urlWithTimestamp, 1199, L"%s?t=%lu", GITHUB_VERSION_URL, (unsigned long)GetTickCount());
+    urlWithTimestamp[1199] = L'\0';
 
-    if (fetched) {
-        Updater_ParseVersionManifest(utf8Buf, APP_VERSION_STR, info);
+    char utf8Buf[4096];
+    if (HttpDownloadTextUtf8(urlWithTimestamp, utf8Buf, sizeof(utf8Buf))) {
+        const char *src = utf8Buf;
+        if ((unsigned char)src[0] == 0xEF && (unsigned char)src[1] == 0xBB && (unsigned char)src[2] == 0xBF) {
+            src += 3;
+        }
+
+        wchar_t wText[4096] = {0};
+        MultiByteToWideChar(CP_UTF8, 0, src, -1, wText, 4095);
+
+        wchar_t *ctx = NULL;
+        wchar_t *line1 = wcstok(wText, L"\r\n", &ctx);
+        if (line1) {
+            StrTrimW(line1, L" \t");
+            wcsncpy(info->newVersion, line1, 63);
+
+            wchar_t *line2 = wcstok(NULL, L"\r\n", &ctx);
+            if (line2) {
+                StrTrimW(line2, L" \t");
+                if (wcsncmp(line2, L"http", 4) == 0) {
+                    wcsncpy(info->downloadUrl, line2, 1023);
+                } else {
+                    wcsncpy(info->changelog, line2, 1020);
+                    wcscat(info->changelog, L"\n");
+                }
+            }
+
+            wchar_t *noteLine;
+            while ((noteLine = wcstok(NULL, L"\r\n", &ctx)) != NULL) {
+                if (wcslen(info->changelog) + wcslen(noteLine) + 2 < 1020) {
+                    wcscat(info->changelog, noteLine);
+                    wcscat(info->changelog, L"\n");
+                }
+            }
+
+            if (info->downloadUrl[0] == L'\0' || wcsstr(info->downloadUrl, L".apk") != NULL) {
+                wcscpy(info->downloadUrl, DEFAULT_EXE_URL);
+            }
+
+            info->checkSuccess = TRUE;
+            if (CompareVersions(info->newVersion, APP_VERSION_STR) > 0) {
+                info->hasUpdate = TRUE;
+            }
+        }
     }
 
     // Güncelleme yoksa ve otomatik açılış kontrolüyse: sessizce sonlandır, belleği boşalt ve hemen kapan!
@@ -337,15 +290,7 @@ static DWORD WINAPI UpdateDownloadThread(LPVOID param) {
     _snwprintf(urlWithTs, 1199, L"%s?t=%lu", downloadUrl, (unsigned long)GetTickCount());
     urlWithTs[1199] = L'\0';
 
-    BOOL dlOk = HttpDownloadToFileWithProgress(urlWithTs, szNewExe, hWnd);
-    if (!dlOk && _wcsicmp(downloadUrl, FALLBACK_EXE_URL) != 0) {
-        DeleteFileW(szNewExe);
-        _snwprintf(urlWithTs, 1199, L"%s?t=%lu", FALLBACK_EXE_URL, (unsigned long)GetTickCount());
-        urlWithTs[1199] = L'\0';
-        dlOk = HttpDownloadToFileWithProgress(urlWithTs, szNewExe, hWnd);
-    }
-
-    if (!dlOk) {
+    if (!HttpDownloadToFileWithProgress(urlWithTs, szNewExe, hWnd)) {
         DeleteFileW(szNewExe);
         InterlockedExchange(&g_updateDownloading, 0);
         if (IsWindow(hWnd)) PostMessageW(hWnd, WM_APP_UPDATE_DONE, 0, 1);
@@ -353,9 +298,7 @@ static DWORD WINAPI UpdateDownloadThread(LPVOID param) {
     }
 
     WIN32_FILE_ATTRIBUTE_DATA fad;
-    if (!GetFileAttributesExW(szNewExe, GetFileExInfoStandard, &fad) ||
-        fad.nFileSizeLow < 50000 ||
-        !Updater_HasValidPeHeader(szNewExe)) {
+    if (!GetFileAttributesExW(szNewExe, GetFileExInfoStandard, &fad) || fad.nFileSizeLow < 50000) {
         DeleteFileW(szNewExe);
         InterlockedExchange(&g_updateDownloading, 0);
         if (IsWindow(hWnd)) PostMessageW(hWnd, WM_APP_UPDATE_DONE, 0, 2);
@@ -409,7 +352,7 @@ void Updater_CheckAsync(HWND hWnd, BOOL isManual) {
     cp->hWnd = hWnd;
     cp->isManual = isManual;
 
-    HANDLE hThread = CreateThread(NULL, 0, CheckUpdateThread, cp, 0, NULL);
+    HANDLE hThread = CreateThread(NULL, 64 * 1024, CheckUpdateThread, cp, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
     if (hThread) {
         CloseHandle(hThread);
     } else {
@@ -429,7 +372,7 @@ BOOL Updater_StartUpdateAsync(HWND hWnd, const wchar_t *downloadUrl) {
     up->hWnd = hWnd;
     wcsncpy(up->downloadUrl, downloadUrl, 1023);
 
-    HANDLE hThread = CreateThread(NULL, 0, UpdateDownloadThread, up, 0, NULL);
+    HANDLE hThread = CreateThread(NULL, 64 * 1024, UpdateDownloadThread, up, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
     if (hThread) {
         CloseHandle(hThread);
         return TRUE;

@@ -32,9 +32,6 @@ typedef struct {
     JamRemoteSync pendingRemoteSync;
     wchar_t       askTargets[8][32];
     int           askTargetCount;
-
-    int           joinRetryCount;
-    DWORD         nextJoinRetryTick;
 } JamSession;
 
 static JamSession g_jam;
@@ -44,68 +41,6 @@ static void SanitizeFieldUtf8(char *s) {
     for (int i = 0; s[i]; i++) {
         if (s[i] == '|' || s[i] == '\r' || s[i] == '\n') s[i] = '-';
     }
-}
-
-static void GenerateRoomCode(char *outLower, int maxLen) {
-    static const char kAlphabet[] = "abcdefghjklmnpqrstuvwxyz23456789"; // 32 net karakter (0/o/1/i yok)
-    static DWORD s_rng = 0;
-    if (!outLower || maxLen < 7) return;
-    LARGE_INTEGER perf = {0};
-    QueryPerformanceCounter(&perf);
-    s_rng ^= GetTickCount() ^ GetCurrentProcessId() ^ (DWORD)perf.LowPart ^ ((DWORD)perf.HighPart << 7);
-    if (s_rng == 0) s_rng = 0x5A17C39Du;
-    for (int i = 0; i < 6; i++) {
-        s_rng ^= s_rng << 13;
-        s_rng ^= s_rng >> 17;
-        s_rng ^= s_rng << 5;
-        outLower[i] = kAlphabet[s_rng & 31u];
-    }
-    outLower[6] = '\0';
-}
-
-BOOL Jam_NormalizeRoomCode(const wchar_t *rawInput, char *outId, int maxLen) {
-    if (!outId || maxLen <= 0) return FALSE;
-    outId[0] = '\0';
-    if (!rawInput || !rawInput[0]) return FALSE;
-
-    int outLen = 0;
-    int limit = maxLen - 1;
-    if (limit > 32) limit = 32;
-
-    for (int i = 0; rawInput[i] && outLen < limit; i++) {
-        wchar_t ch = rawInput[i];
-        char mapped = '\0';
-        if (ch >= L'a' && ch <= L'z') {
-            mapped = (char)ch;
-        } else if (ch >= L'A' && ch <= L'Z') {
-            mapped = (char)(ch - L'A' + L'a');
-        } else if (ch >= L'0' && ch <= L'9') {
-            mapped = (char)ch;
-        } else if (ch == L'-' || ch == L'_') {
-            mapped = (char)ch;
-        } else if (ch == 0x00E7 || ch == 0x00C7) {
-            mapped = 'c';
-        } else if (ch == 0x011F || ch == 0x011E) {
-            mapped = 'g';
-        } else if (ch == 0x0131 || ch == 0x0130) {
-            mapped = 'i';
-        } else if (ch == 0x00F6 || ch == 0x00D6) {
-            mapped = 'o';
-        } else if (ch == 0x015F || ch == 0x015E) {
-            mapped = 's';
-        } else if (ch == 0x00FC || ch == 0x00DC) {
-            mapped = 'u';
-        }
-        if (mapped != '\0') {
-            outId[outLen++] = mapped;
-        }
-    }
-    outId[outLen] = '\0';
-    if (outLen < 2) {
-        outId[0] = '\0';
-        return FALSE;
-    }
-    return TRUE;
 }
 
 static void FormatRoomTopic(const char *jamId, char *outTopic, int maxLen) {
@@ -206,8 +141,6 @@ static void ResetRoomInternal(BOOL unsubRoom) {
     g_jam.missingTrack[0] = L'\0';
     g_jam.pendingRemoteSync.valid = FALSE;
     g_jam.askTargetCount = 0;
-    g_jam.joinRetryCount = 0;
-    g_jam.nextJoinRetryTick = 0;
 }
 
 void Jam_Init(void) {
@@ -227,77 +160,16 @@ BOOL Jam_IsHost(void) {
     return (Jam_IsActive() && g_jam.isHost);
 }
 
-const char* Jam_GetRoomId(void) {
-    return g_jam.jamId;
-}
-
-void Jam_GetRoomDisplayCode(wchar_t *outBuf, int maxLen) {
-    if (!outBuf || maxLen <= 0) return;
-    int i = 0;
-    for (; g_jam.jamId[i] && i < maxLen - 1; i++) {
-        char c = g_jam.jamId[i];
-        if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
-        outBuf[i] = (wchar_t)(unsigned char)c;
-    }
-    outBuf[i] = L'\0';
-}
-
-static void BuildMyIdentityUtf8(char *uMyTag, int tagMax, char *uMyName, int nameMax) {
-    wchar_t myTag[32] = {0};
-    wchar_t myName[64] = {0};
-    Friends_GetMyTag(myTag, 32);
-    Friends_GetMyName(myName, 64);
-    WideCharToMultiByte(CP_UTF8, 0, myTag, -1, uMyTag, tagMax - 1, NULL, NULL);
-    uMyTag[tagMax - 1] = '\0';
-    WideCharToMultiByte(CP_UTF8, 0, myName, -1, uMyName, nameMax - 1, NULL, NULL);
-    uMyName[nameMax - 1] = '\0';
-    SanitizeFieldUtf8(uMyTag);
-    SanitizeFieldUtf8(uMyName);
-}
-
-static void AnnounceRoomMembership(BOOL includeAsk) {
-    if (g_jam.state == JAM_STATE_NONE || !g_jam.jamId[0]) return;
-    char roomTopic[160];
-    FormatRoomTopic(g_jam.jamId, roomTopic, sizeof(roomTopic));
-    Network_Subscribe(roomTopic);
-
-    char uMyTag[128] = {0}, uMyName[128] = {0};
-    BuildMyIdentityUtf8(uMyTag, sizeof(uMyTag), uMyName, sizeof(uMyName));
-
-    char joinPayload[320];
-    snprintf(joinPayload, sizeof(joinPayload), "JAM_JOIN|%s|%s|%s", uMyTag, uMyName, g_jam.jamId);
-    Network_Publish(roomTopic, joinPayload);
-
-    if (includeAsk && !g_jam.isHost && !g_jam.isDownloading) {
-        char askPayload[256];
-        snprintf(askPayload, sizeof(askPayload), "JAM_ASK|%s|%s", uMyTag, g_jam.jamId);
-        Network_Publish(roomTopic, askPayload);
-    }
-}
-
-void Jam_OnNetworkConnected(void) {
-    if (g_jam.state == JAM_STATE_NONE || !g_jam.jamId[0]) return;
-    AnnounceRoomMembership(!g_jam.isHost);
-}
-
 void Jam_CheckTimeouts(void) {
     DWORD now = GetTickCount();
     if (g_jam.state == JAM_STATE_INVITING) {
-        if (now - g_jam.inviteSentTick > 180000) {
+        if (now - g_jam.inviteSentTick > 45000) {
             ResetRoomInternal(TRUE);
         }
     }
     if (g_jam.hasPendingInvite) {
-        if (now - g_jam.pendingTick > 180000) {
+        if (now - g_jam.pendingTick > 45000) {
             g_jam.hasPendingInvite = FALSE;
-        }
-    }
-    if (g_jam.state == JAM_STATE_ACTIVE && !g_jam.isHost && g_jam.memberCount == 0 &&
-        g_jam.joinRetryCount > 0 && g_jam.jamId[0]) {
-        if ((int)(now - g_jam.nextJoinRetryTick) >= 0) {
-            g_jam.joinRetryCount--;
-            g_jam.nextJoinRetryTick = now + 1100;
-            AnnounceRoomMembership(TRUE);
         }
     }
 }
@@ -315,14 +187,11 @@ BOOL Jam_IsFriendInJam(const wchar_t *friendTag) {
 
 void Jam_FormatBannerHeadline(wchar_t *buf, int maxLen) {
     if (!buf || maxLen <= 0) return;
-    wchar_t codeW[40] = {0};
-    Jam_GetRoomDisplayCode(codeW, 40);
-
     if (g_jam.state == JAM_STATE_INVITING) {
         if (g_jam.outgoingInviteCount > 1) {
-            _snwprintf(buf, maxLen - 1, L"JAM [%s] KURULUYOR  •  %d kişiye davet gönderildi", codeW, g_jam.outgoingInviteCount);
+            _snwprintf(buf, maxLen - 1, L"JAM ODASI KURULUYOR  •  %d kişiye davet gönderildi", g_jam.outgoingInviteCount);
         } else {
-            _snwprintf(buf, maxLen - 1, L"JAM [%s] DAVETİ BEKLENİYOR  •  %s", codeW,
+            _snwprintf(buf, maxLen - 1, L"JAM DAVETİ BEKLENİYOR  •  %s",
                        g_jam.lastInvitedName[0] ? g_jam.lastInvitedName : g_jam.lastInvitedTag);
         }
         buf[maxLen - 1] = L'\0';
@@ -343,7 +212,27 @@ void Jam_FormatBannerHeadline(wchar_t *buf, int maxLen) {
         extra[31] = L'\0';
         wcsncat(names, extra, 191 - wcslen(names));
     }
-    _snwprintf(buf, maxLen - 1, L"CANLI JAM [%s] (%d Kişi)  •  %s", codeW, totalPeople, names);
+    _snwprintf(buf, maxLen - 1, L"CANLI JAM ODASI (%d Kişi)  •  %s", totalPeople, names);
+    buf[maxLen - 1] = L'\0';
+}
+
+void Jam_GetPartnerName(wchar_t *buf, int maxLen) {
+    if (!buf || maxLen <= 0) return;
+    if (g_jam.memberCount > 0) {
+        wcsncpy(buf, g_jam.members[0].name, maxLen - 1);
+    } else {
+        wcsncpy(buf, g_jam.lastInvitedName, maxLen - 1);
+    }
+    buf[maxLen - 1] = L'\0';
+}
+
+void Jam_GetPartnerTag(wchar_t *buf, int maxLen) {
+    if (!buf || maxLen <= 0) return;
+    if (g_jam.memberCount > 0) {
+        wcsncpy(buf, g_jam.members[0].tag, maxLen - 1);
+    } else {
+        wcsncpy(buf, g_jam.lastInvitedTag, maxLen - 1);
+    }
     buf[maxLen - 1] = L'\0';
 }
 
@@ -407,54 +296,34 @@ void Jam_CreateRoom(void) {
         return; // Zaten bir odadayiz
     }
 
+    wchar_t myTag[32] = {0};
+    wchar_t myName[64] = {0};
+    Friends_GetMyTag(myTag, 32);
+    Friends_GetMyName(myName, 64);
+
+    char uMyTag[128] = {0};
+    char uMyName[128] = {0};
+    char myKey[64] = {0};
+    WideCharToMultiByte(CP_UTF8, 0, myTag, -1, uMyTag, 127, NULL, NULL);
+    WideCharToMultiByte(CP_UTF8, 0, myName, -1, uMyName, 127, NULL, NULL);
+    Network_TagToTopicKeyW(myTag, myKey, sizeof(myKey));
+    SanitizeFieldUtf8(uMyTag);
+    SanitizeFieldUtf8(uMyName);
+
     ResetRoomInternal(FALSE);
-    GenerateRoomCode(g_jam.jamId, sizeof(g_jam.jamId));
+    snprintf(g_jam.jamId, sizeof(g_jam.jamId), "jam_%s_%lu", myKey, (unsigned long)GetTickCount());
     g_jam.state = JAM_STATE_ACTIVE;
     g_jam.isHost = TRUE;
     g_jam.memberCount = 0;
+    wcsncpy(g_jam.syncStatus, L"Jam odası oluşturuldu • Müzik başlat ve arkadaşlarını davet et", 127);
 
-    wchar_t codeW[40] = {0};
-    Jam_GetRoomDisplayCode(codeW, 40);
-    _snwprintf(g_jam.syncStatus, 127, L"Oda oluşturuldu (%s) • Kodu arkadaşınla paylaş", codeW);
-    g_jam.syncStatus[127] = L'\0';
+    char roomTopic[160];
+    FormatRoomTopic(g_jam.jamId, roomTopic, sizeof(roomTopic));
+    Network_Subscribe(roomTopic);
 
-    AnnounceRoomMembership(FALSE);
-}
-
-BOOL Jam_JoinRoomByCode(const wchar_t *rawCode) {
-    char normId[64] = {0};
-    if (!Jam_NormalizeRoomCode(rawCode, normId, sizeof(normId))) {
-        return FALSE;
-    }
-
-    if (g_jam.state != JAM_STATE_NONE && strcmp(g_jam.jamId, normId) == 0) {
-        g_jam.joinRetryCount = 2;
-        g_jam.nextJoinRetryTick = GetTickCount() + 900;
-        AnnounceRoomMembership(TRUE);
-        return TRUE;
-    }
-
-    if (g_jam.state != JAM_STATE_NONE) {
-        Jam_Leave();
-    }
-
-    ResetRoomInternal(FALSE);
-    strncpy(g_jam.jamId, normId, sizeof(g_jam.jamId) - 1);
-    g_jam.jamId[sizeof(g_jam.jamId) - 1] = '\0';
-    g_jam.state = JAM_STATE_ACTIVE;
-    g_jam.isHost = FALSE;
-    g_jam.memberCount = 0;
-    g_jam.hasPendingInvite = FALSE;
-    g_jam.joinRetryCount = 2;
-    g_jam.nextJoinRetryTick = GetTickCount() + 900;
-
-    wchar_t codeW[40] = {0};
-    Jam_GetRoomDisplayCode(codeW, 40);
-    _snwprintf(g_jam.syncStatus, 127, L"%s odasına bağlanılıyor...", codeW);
-    g_jam.syncStatus[127] = L'\0';
-
-    AnnounceRoomMembership(TRUE);
-    return TRUE;
+    char joinPayload[256];
+    snprintf(joinPayload, sizeof(joinPayload), "JAM_JOIN|%s|%s|%s", uMyTag, uMyName, g_jam.jamId);
+    Network_Publish(roomTopic, joinPayload);
 }
 
 void Jam_InviteFriend(const wchar_t *friendTag, const wchar_t *friendName) {
@@ -462,23 +331,35 @@ void Jam_InviteFriend(const wchar_t *friendTag, const wchar_t *friendName) {
     if (FindMemberIndex(friendTag) >= 0) return; // Zaten odada!
 
     wchar_t myTag[32] = {0};
+    wchar_t myName[64] = {0};
     Friends_GetMyTag(myTag, 32);
+    Friends_GetMyName(myName, 64);
     if (_wcsicmp(friendTag, myTag) == 0) return;
 
     char uMyTag[128] = {0};
     char uMyName[128] = {0};
-    BuildMyIdentityUtf8(uMyTag, sizeof(uMyTag), uMyName, sizeof(uMyName));
+    char myKey[64] = {0};
+    WideCharToMultiByte(CP_UTF8, 0, myTag, -1, uMyTag, 127, NULL, NULL);
+    WideCharToMultiByte(CP_UTF8, 0, myName, -1, uMyName, 127, NULL, NULL);
+    Network_TagToTopicKeyW(myTag, myKey, sizeof(myKey));
+    SanitizeFieldUtf8(uMyTag);
+    SanitizeFieldUtf8(uMyName);
 
-    // Henuz oda yoksa kodlu yeni oda ac ve abone ol; aktif/bekleyen oda varsa MEVCUT ODAYA ek davet gonder!
+    // Henuz oda yoksa yeni oda ac ve abone ol; aktif/bekleyen oda varsa MEVCUT ODAYA ek davet gonder!
     if (g_jam.state == JAM_STATE_NONE || !g_jam.jamId[0]) {
         ResetRoomInternal(FALSE);
-        GenerateRoomCode(g_jam.jamId, sizeof(g_jam.jamId));
+        snprintf(g_jam.jamId, sizeof(g_jam.jamId), "jam_%s_%lu", myKey, (unsigned long)GetTickCount());
         g_jam.state = JAM_STATE_INVITING;
         g_jam.isHost = TRUE;
 
         char roomTopic[160];
         FormatRoomTopic(g_jam.jamId, roomTopic, sizeof(roomTopic));
         Network_Subscribe(roomTopic);
+    } else {
+        // Mevcut odaya ek davet yapiliyorsa kurucu rolunu koru
+        if (g_jam.memberCount == 0 || strstr(g_jam.jamId, myKey) != NULL) {
+            g_jam.isHost = TRUE;
+        }
     }
 
     g_jam.inviteSentTick = GetTickCount();
@@ -615,17 +496,14 @@ static void BuildStatePayload(char *outPayload, int maxLen, BOOL isPlaying, cons
 }
 
 void Jam_BroadcastState(BOOL isPlaying, const wchar_t *trackTitle, const wchar_t *ytId, int posMs) {
-    if (g_jam.state == JAM_STATE_NONE || !g_jam.jamId[0]) return;
+    if (g_jam.state != JAM_STATE_ACTIVE || !g_jam.jamId[0]) return;
     char payload[640];
     BuildStatePayload(payload, sizeof(payload), isPlaying, trackTitle, ytId, posMs);
     PublishToRoom(payload);
-    for (int i = 0; i < g_jam.memberCount; i++) {
-        PublishToPeerInbox(g_jam.members[i].tag, payload);
-    }
 }
 
 void Jam_SendStateToPeer(const wchar_t *targetTag, BOOL isPlaying, const wchar_t *trackTitle, const wchar_t *ytId, int posMs) {
-    if (g_jam.state == JAM_STATE_NONE || !g_jam.jamId[0] || !targetTag || !targetTag[0]) return;
+    if (g_jam.state != JAM_STATE_ACTIVE || !g_jam.jamId[0] || !targetTag || !targetTag[0]) return;
     char payload[640];
     BuildStatePayload(payload, sizeof(payload), isPlaying, trackTitle, ytId, posMs);
     PublishToPeerInbox(targetTag, payload);
@@ -633,7 +511,7 @@ void Jam_SendStateToPeer(const wchar_t *targetTag, BOOL isPlaying, const wchar_t
 }
 
 static void BroadcastPosFlag(int playFlag, int posMs) {
-    if (g_jam.state == JAM_STATE_NONE || !g_jam.jamId[0]) return;
+    if (g_jam.state != JAM_STATE_ACTIVE || !g_jam.jamId[0]) return;
 
     wchar_t myTag[32] = {0};
     Friends_GetMyTag(myTag, 32);
@@ -645,9 +523,6 @@ static void BroadcastPosFlag(int playFlag, int posMs) {
     snprintf(payload, sizeof(payload), "JAM_POS|%s|%s|%d|%d",
              uMyTag, g_jam.jamId, playFlag, posMs < 0 ? 0 : posMs);
     PublishToRoom(payload);
-    for (int i = 0; i < g_jam.memberCount; i++) {
-        PublishToPeerInbox(g_jam.members[i].tag, payload);
-    }
 }
 
 void Jam_BroadcastPause(int posMs) {
@@ -663,7 +538,7 @@ void Jam_BroadcastSeek(int posMs) {
 }
 
 void Jam_RequestPartnerStateNow(void) {
-    if (g_jam.state == JAM_STATE_NONE || !g_jam.jamId[0]) return;
+    if (g_jam.state != JAM_STATE_ACTIVE || !g_jam.jamId[0]) return;
 
     wchar_t myTag[32] = {0};
     Friends_GetMyTag(myTag, 32);
@@ -674,13 +549,14 @@ void Jam_RequestPartnerStateNow(void) {
     char payload[256];
     snprintf(payload, sizeof(payload), "JAM_ASK|%s|%s", uMyTag, g_jam.jamId);
 
-    // Hem oda konusuna hem son aktif uyeye/uyelere sor (cift kanal guvencesi)
+    // Oncelikle son yayini yapan kisiye tekil sor, yoksa ilk uyeye veya odaya sor
     if (g_jam.lastStateSenderTag[0] && FindMemberIndex(g_jam.lastStateSenderTag) >= 0) {
         PublishToPeerInbox(g_jam.lastStateSenderTag, payload);
     } else if (g_jam.memberCount > 0) {
         PublishToPeerInbox(g_jam.members[0].tag, payload);
+    } else {
+        PublishToRoom(payload);
     }
-    PublishToRoom(payload);
 }
 
 BOOL Jam_PollRemoteSync(JamRemoteSync *outSync) {
@@ -778,10 +654,10 @@ void Jam_HandleNetworkMessage(const char *topic, const char *payload) {
             g_jam.state = JAM_STATE_ACTIVE;
             if (g_jam.outgoingInviteCount > 0) g_jam.outgoingInviteCount--;
 
-            if (!g_jam.isDownloading) {
-                Jam_SetSyncStatus(L"Canlı milisaniye senkronizasyonu aktif", FALSE, NULL);
-            }
             if (isNew) {
+                if (!g_jam.isDownloading) {
+                    Jam_SetSyncStatus(L"Canlı milisaniye senkronizasyonu aktif", FALSE, NULL);
+                }
                 // Yeni katilan kisiye kendimizi tanit (odadaki TUM katilimcilari gormesi icin)
                 char uMyTag[128] = {0}, uMyName[128] = {0};
                 WideCharToMultiByte(CP_UTF8, 0, myTag, -1, uMyTag, 127, NULL, NULL);
@@ -792,10 +668,11 @@ void Jam_HandleNetworkMessage(const char *topic, const char *payload) {
                 snprintf(herePayload, sizeof(herePayload), "JAM_HERE|%s|%s|%s", uMyTag, uMyName, g_jam.jamId);
                 PublishToPeerInbox(wTag, herePayload);
                 PublishToRoom(herePayload);
-            }
-            // Calan bir sarkimiz varsa yeni katilana / yeniden baglanana anlik konumu tekil gonder
-            if (!g_jam.isDownloading) {
-                EnqueueAskTarget(wTag);
+
+                // Calan bir sarkimiz varsa yeni katilana anlik konumu tekil gonder
+                if (!g_jam.isDownloading) {
+                    EnqueueAskTarget(wTag);
+                }
             }
         }
         return;
@@ -816,9 +693,7 @@ void Jam_HandleNetworkMessage(const char *topic, const char *payload) {
             MultiByteToWideChar(CP_UTF8, 0, fName, -1, wName, 63);
             if (!wTag[0] || Friends_SameUserTag(wTag, myTag)) return;
 
-            if (UpsertMember(wTag, wName) && !g_jam.isDownloading && !g_jam.lastStateSenderTag[0]) {
-                Jam_SetSyncStatus(L"Odaya bağlanıldı • Canlı senkron hazır", FALSE, NULL);
-            }
+            UpsertMember(wTag, wName);
             g_jam.state = JAM_STATE_ACTIVE;
         }
         return;
@@ -831,8 +706,7 @@ void Jam_HandleNetworkMessage(const char *topic, const char *payload) {
         if (NextPipeToken(&cur, fTag, sizeof(fTag)) && cur != NULL) {
             if (g_jam.state != JAM_STATE_NONE && strcmp(g_jam.jamId, cur) == 0) {
                 if (g_jam.outgoingInviteCount > 0) g_jam.outgoingInviteCount--;
-                if (g_jam.memberCount == 0 && g_jam.outgoingInviteCount == 0 &&
-                    (g_jam.state == JAM_STATE_INVITING || !g_jam.isHost)) {
+                if (g_jam.state == JAM_STATE_INVITING && g_jam.memberCount == 0 && g_jam.outgoingInviteCount == 0) {
                     ResetRoomInternal(TRUE);
                 }
             }
@@ -851,14 +725,9 @@ void Jam_HandleNetworkMessage(const char *topic, const char *payload) {
                 if (!wTag[0] || Friends_SameUserTag(wTag, myTag)) return;
 
                 RemoveMember(wTag);
-                // Misafir odada yalniz kalirsa otomatik cikar; kurucu odasini koduyla acik tutar
-                if (g_jam.memberCount == 0 && g_jam.outgoingInviteCount == 0 && !g_jam.isHost) {
+                // Odada baska katilimci kalmadiysa ve bekleyen davet yoksa odayi kapat
+                if (g_jam.memberCount == 0 && g_jam.outgoingInviteCount == 0) {
                     ResetRoomInternal(TRUE);
-                } else if (g_jam.memberCount == 0 && g_jam.isHost && !g_jam.isDownloading) {
-                    wchar_t codeW[40] = {0};
-                    Jam_GetRoomDisplayCode(codeW, 40);
-                    _snwprintf(g_jam.syncStatus, 127, L"Katılımcı ayrıldı • Oda (%s) açık, kodla katılınabilir", codeW);
-                    g_jam.syncStatus[127] = L'\0';
                 }
             }
         }
@@ -870,12 +739,11 @@ void Jam_HandleNetworkMessage(const char *topic, const char *payload) {
         const char *cur = payload + 8;
         char fTag[64] = {0};
         if (NextPipeToken(&cur, fTag, sizeof(fTag)) && cur != NULL) {
-            if (g_jam.state != JAM_STATE_NONE && strcmp(g_jam.jamId, cur) == 0) {
+            if (g_jam.state == JAM_STATE_ACTIVE && strcmp(g_jam.jamId, cur) == 0) {
                 wchar_t wTag[32] = {0};
                 MultiByteToWideChar(CP_UTF8, 0, fTag, -1, wTag, 31);
                 if (!wTag[0] || Friends_SameUserTag(wTag, myTag)) return;
                 UpsertMember(wTag, NULL);
-                g_jam.state = JAM_STATE_ACTIVE;
                 if (!g_jam.isDownloading) {
                     EnqueueAskTarget(wTag);
                 }

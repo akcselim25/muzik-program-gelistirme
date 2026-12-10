@@ -1,8 +1,6 @@
 #define INITGUID
 #include <windows.h>
 #include <mfplay.h>
-#include <string.h>
-#include <wchar.h>
 #include "player.h"
 
 static const GUID MY_GUID_NULL = { 0x00000000, 0x0000, 0x0000, { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 } };
@@ -35,7 +33,6 @@ static volatile LONG g_mediaReady = 0;
 static volatile LONG g_pendingSeekMs = -1;
 static volatile int g_isPlaying = 0;
 static volatile int g_isPaused = 0;
-static int g_lastWasHttp = 0;
 static int g_volume = 80; // 0 - 100
 static volatile int g_durationCache = 0;
 static volatile int g_durationMsCache = 0;
@@ -67,20 +64,12 @@ static ULONG STDMETHODCALLTYPE Cb_Release(IMFPMediaPlayerCallback *this) {
 static void STDMETHODCALLTYPE Cb_OnMediaPlayerEvent(IMFPMediaPlayerCallback *this, MFP_EVENT_HEADER *pEventHeader) {
     (void)this;
     if (!pEventHeader) return;
-    if (!g_pPlayer || pEventHeader->pMediaPlayer != g_pPlayer) return;
 
     if (pEventHeader->eEventType == MFP_EVENT_TYPE_MEDIAITEM_CREATED) {
         MFP_MEDIAITEM_CREATED_EVENT *ev = MFP_GET_MEDIAITEM_CREATED_EVENT(pEventHeader);
         if (ev && ev->pMediaItem && SUCCEEDED(pEventHeader->hrEvent)) {
             if (ev->dwUserData == (DWORD_PTR)g_openGen && g_pPlayer) {
                 g_pPlayer->lpVtbl->SetMediaItem(g_pPlayer, ev->pMediaItem);
-            }
-        } else if (!ev || ev->dwUserData == (DWORD_PTR)g_openGen) {
-            g_isPlaying = 0;
-            g_isPaused = 0;
-            InterlockedExchange(&g_mediaReady, 0);
-            if (g_hWndNotify) {
-                PostMessageW(g_hWndNotify, WM_APP_PLAYER_ERROR, (WPARAM)pEventHeader->hrEvent, 0);
             }
         }
     }
@@ -114,24 +103,9 @@ static void STDMETHODCALLTYPE Cb_OnMediaPlayerEvent(IMFPMediaPlayerCallback *thi
             if (g_isPlaying && !g_isPaused) {
                 g_pPlayer->lpVtbl->Play(g_pPlayer);
             }
-        } else {
-            g_isPlaying = 0;
-            g_isPaused = 0;
-            InterlockedExchange(&g_mediaReady, 0);
-            if (g_hWndNotify) {
-                PostMessageW(g_hWndNotify, WM_APP_PLAYER_ERROR, (WPARAM)pEventHeader->hrEvent, 0);
-            }
         }
         if (g_hWndNotify) {
             InvalidateRect(g_hWndNotify, NULL, FALSE);
-        }
-    }
-    else if (pEventHeader->eEventType == MFP_EVENT_TYPE_ERROR) {
-        g_isPlaying = 0;
-        g_isPaused = 0;
-        InterlockedExchange(&g_mediaReady, 0);
-        if (g_hWndNotify) {
-            PostMessageW(g_hWndNotify, WM_APP_PLAYER_ERROR, (WPARAM)pEventHeader->hrEvent, 0);
         }
     }
     else if (pEventHeader->eEventType == MFP_EVENT_TYPE_PLAYBACK_ENDED) {
@@ -162,15 +136,13 @@ int Player_Init(HWND hWndNotify) {
 void Player_Shutdown(void) {
     InterlockedIncrement(&g_openGen);
     if (g_pPlayer) {
-        IMFPMediaPlayer *old = g_pPlayer;
+        g_pPlayer->lpVtbl->Stop(g_pPlayer);
+        g_pPlayer->lpVtbl->Shutdown(g_pPlayer);
+        g_pPlayer->lpVtbl->Release(g_pPlayer);
         g_pPlayer = NULL;
-        old->lpVtbl->Stop(old);
-        old->lpVtbl->Shutdown(old);
-        old->lpVtbl->Release(old);
     }
     g_isPlaying = 0;
     g_isPaused = 0;
-    g_lastWasHttp = 0;
     InterlockedExchange(&g_mediaReady, 0);
     g_durationCache = 0;
     g_durationMsCache = 0;
@@ -188,49 +160,6 @@ void Player_Shutdown(void) {
 int Player_OpenFileAtMs(const wchar_t *path, int startMs, BOOL startPaused) {
     if (!path || !path[0]) return 0;
 
-    int isHttp = (_wcsnicmp(path, L"http://", 7) == 0 || _wcsnicmp(path, L"https://", 8) == 0);
-    if (!isHttp) {
-        size_t plen = wcslen(path);
-        if (plen > 4 && _wcsicmp(path + plen - 4, L".m4a") == 0) {
-            HANDLE hFix = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                                      NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-            if (hFix != INVALID_HANDLE_VALUE) {
-                BYTE hdr[1024];
-                DWORD nRead = 0;
-                if (ReadFile(hFix, hdr, sizeof(hdr), &nRead, NULL) && nRead >= 64 &&
-                    memcmp(hdr + 4, "ftypdash", 8) == 0) {
-                    for (DWORD i = 24; i + 16 <= nRead; i++) {
-                        if (hdr[i] == 0 && hdr[i + 1] == 0 && hdr[i + 2] == 0 &&
-                            hdr[i + 3] >= 16 && hdr[i + 3] <= 128 &&
-                            memcmp(hdr + i + 4, "edts", 4) == 0 &&
-                            memcmp(hdr + i + 12, "elst", 4) == 0) {
-                            memcpy(hdr + i + 4, "free", 4);
-                            LARGE_INTEGER zero = {0};
-                            if (SetFilePointerEx(hFix, zero, NULL, FILE_BEGIN)) {
-                                DWORD nWr = 0;
-                                WriteFile(hFix, hdr, nRead, &nWr, NULL);
-                            }
-                            break;
-                        }
-                    }
-                }
-                CloseHandle(hFix);
-            }
-        }
-    }
-
-    // Windows 11 mfplay.dll ayni IMFPMediaPlayer orneginde bir HTTP akisindan
-    // sonraki HTTP akisina gecerken MEDIAITEM_SET olayinda takilabiliyor;
-    // HTTP gecislerinde temiz ornek olusturmak ~5-15ms surer ve %100 kararli calisir!
-    if (g_pPlayer && (isHttp || g_lastWasHttp)) {
-        IMFPMediaPlayer *old = g_pPlayer;
-        g_pPlayer = NULL;
-        InterlockedExchange(&g_mediaReady, 0);
-        old->lpVtbl->Stop(old);
-        old->lpVtbl->Shutdown(old);
-        old->lpVtbl->Release(old);
-    }
-
     // Motor henüz oluşturulmadıysa mfplay.dll'i ilk şarkı açılışında yükle (açılışta sıfır DLL/RAM yükü!)
     if (!g_pPlayer) {
         if (!g_pfnMFPCreate) {
@@ -246,7 +175,6 @@ int Player_OpenFileAtMs(const wchar_t *path, int startMs, BOOL startPaused) {
         }
         g_pPlayer->lpVtbl->SetVolume(g_pPlayer, (float)g_volume / 100.0f);
     }
-    g_lastWasHttp = isHttp;
 
     if (startMs < 0) startMs = 0;
     LONG gen = InterlockedIncrement(&g_openGen);
@@ -366,6 +294,11 @@ void Player_SetPositionMs(int ms) {
     var.hVal.QuadPart = (LONGLONG)ms * 10000LL;
     g_pPlayer->lpVtbl->SetPosition(g_pPlayer, &MFP_POSITION_UNIT_100NS, &var);
     PropVariantClear(&var);
+}
+
+void Player_SetPosition(int seconds) {
+    if (seconds < 0) return;
+    Player_SetPositionMs(seconds * 1000);
 }
 
 void Player_SetVolume(int volumePercent) {

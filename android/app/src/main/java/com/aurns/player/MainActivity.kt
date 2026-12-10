@@ -15,60 +15,96 @@ import android.provider.MediaStore
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
+import androidx.compose.animation.*
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.ui.zIndex
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
-import androidx.core.view.WindowCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.MediaItem
-import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
-import com.aurns.player.data.LocalLibraryCandidate
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.aurns.player.data.MusicScanner
-import com.aurns.player.data.ParsedJsonPlaylist
-import com.aurns.player.data.PlaylistJsonImporter
 import com.aurns.player.data.Track
-import com.aurns.player.data.TrackMatchInput
-import com.aurns.player.data.UserPlaylist
-import com.aurns.player.data.UserPlaylistStore
 import com.aurns.player.downloader.AudioDownloadManager
-import com.aurns.player.downloader.DownloadNotificationHelper
+import com.aurns.player.downloader.DownloadProgress
 import com.aurns.player.downloader.InnertubeResolver
 import com.aurns.player.downloader.SearchResult
-import com.aurns.player.downloader.SpotifyPlaylistData
+import com.aurns.player.friends.FriendItem
+import com.aurns.player.friends.FriendRequest
 import com.aurns.player.friends.FriendsManager
 import com.aurns.player.service.PlaybackService
-import com.aurns.player.service.StreamPlaybackHeaders
-import com.aurns.player.ui.theme.AurnsTheme
+import com.aurns.player.ui.theme.*
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import java.io.File
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import org.json.JSONArray
 import org.json.JSONObject
 import android.os.Environment
 
-private const val APK_RELEASE_LATEST_URL = "https://aurns.pages.dev/Aurns.apk"
-private const val APK_RELEASE_FALLBACK_URL = "https://aurns.akcselim525.workers.dev/Aurns.apk"
+private const val APP_VERSION = "1.4.3"
+private const val VERSION_CHECK_URL = "https://aurns.akcselim525.workers.dev/version.txt"
+private const val APK_RELEASE_LATEST_URL = "https://aurns.akcselim525.workers.dev/Aurns.apk"
 
 class MainActivity : ComponentActivity() {
 
@@ -82,28 +118,14 @@ class MainActivity : ComponentActivity() {
 
     // Parça Listesi ve Kalıcı Oynatıcı Durumları (Windows src/main.c ile %100 birebir)
     private val tracks = mutableStateListOf<Track>()
-    private var userPlaylists by mutableStateOf<List<UserPlaylist>>(emptyList())
-    private var activePlaylistId by mutableStateOf<String?>(null)
     private val hiddenTrackIds = HashSet<Long>()
     private var currentTrackIndex by mutableIntStateOf(-1)
-    private var activeOnlineTrack by mutableStateOf<Track?>(null)
-    private var loadingStreamVideoId by mutableStateOf<String?>(null)
-    private var onlineSearchQueue: List<SearchResult> = emptyList()
-    private var streamResolveJob: Job? = null
-    private var lastOnlinePositionMs = 0L
-    private var isRecoveringOnlineStream = false
     private var isPlaying by mutableStateOf(false)
     private var isShuffle by mutableStateOf(false)
     // 0 = Kapalı, 1 = Tümünü Tekrarla, 2 = Tek Parça Tekrarla
     private var repeatMode by mutableIntStateOf(0)
     private var isMuted by mutableStateOf(false)
-    private var isLightTheme by mutableStateOf(false)
     private var customFolderUri by mutableStateOf<String?>(null)
-    private var jamKeepDownloads by mutableStateOf(false)
-    private var jamSessionPrefOverride by mutableIntStateOf(-1)
-    private var jamSessionAskShown = false
-    private var pendingJamRuntimeAskTitle by mutableStateOf<String?>(null)
-    private var pendingJsonImportChoices by mutableStateOf<List<ParsedJsonPlaylist>?>(null)
 
     // Sadece ilerleme çubuğunu izole güncelleyen akışlar (60 FPS, sıfır liste recomposition)
     private val currentPositionFlow = MutableStateFlow(0)
@@ -116,30 +138,20 @@ class MainActivity : ComponentActivity() {
     private var jamWantBaseMs: Long = 0L
     private var jamWantRecvTimeMs: Long = 0L
     private var jamWantPlaying: Boolean = true
-    private val jamTempDownloadedIds = LinkedHashSet<Long>()
 
     // Paylaşılan Akıllı Liste (.m3u8 / .m3u / .aurns) Arka Plan Kuyruğu
     private var playlistImportJob: Job? = null
-    private var playlistPersistJob: Job? = null
-    private val playlistPersistLock = Any()
     private var pendingDeleteTrackId: Long = -1L
     private var pendingApkInstallFile: File? = null
 
     private val progressHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val progressRunnable = object : Runnable {
         override fun run() {
-            val controller = mediaController
-            if (controller != null) {
-                val posMs = controller.currentPosition.coerceAtLeast(0L)
-                if (activeOnlineTrack != null && posMs > 0L) {
-                    lastOnlinePositionMs = posMs
-                }
-                currentPositionFlow.value = (posMs / 1000L).toInt()
-                durationFlow.value = if (controller.duration > 0) (controller.duration / 1000L).toInt() else 0
-                if (controller.isPlaying || isPlaying) {
-                    progressHandler.postDelayed(this, 500L)
-                }
+            mediaController?.let { p ->
+                currentPositionFlow.value = (p.currentPosition.coerceAtLeast(0L) / 1000L).toInt()
+                durationFlow.value = if (p.duration > 0) (p.duration / 1000L).toInt() else 0
             }
+            progressHandler.postDelayed(this, 500L)
         }
     }
 
@@ -182,7 +194,6 @@ class MainActivity : ComponentActivity() {
     ) { res ->
         if (res.resultCode == RESULT_OK && pendingDeleteTrackId != -1L) {
             removeTrackEntryById(pendingDeleteTrackId)
-            savePlaylistPersistence()
             Toast.makeText(this, "✓ Parça cihazdan silindi", Toast.LENGTH_SHORT).show()
         }
         pendingDeleteTrackId = -1L
@@ -203,50 +214,17 @@ class MainActivity : ComponentActivity() {
 
         isShuffle = playerPrefs.getBoolean("is_shuffle", false)
         repeatMode = playerPrefs.getInt("repeat_mode", 0).coerceIn(0, 2)
-        isLightTheme = playerPrefs.getBoolean("light_theme", false)
         customFolderUri = playerPrefs.getString("custom_folder_uri", null)
-        jamKeepDownloads = playerPrefs.getBoolean("jam_keep_downloads", false)
 
         val (_, savedHidden) = loadSavedPlaylistPersistence()
         hiddenTrackIds.addAll(savedHidden)
-        userPlaylists = loadUserPlaylistsFromDisk()
-        val savedPlId = playerPrefs.getString("active_playlist_id", null)
-        activePlaylistId = savedPlId?.takeIf { id -> userPlaylists.any { it.id == id } }
 
         downloadManager = AudioDownloadManager(this)
-        DownloadNotificationHelper.ensureChannel(this)
         friendsManager = FriendsManager(this)
-        InnertubeResolver.warmUpAsync()
 
-        downloadManager.onDownloadFinishedListener = { finishedYtId ->
-            refreshLocalTracksAsync(toastOnComplete = false, initialDelayMs = 150L, expectedVideoId = finishedYtId)
-            if (finishedYtId.length == 11 &&
-                friendsManager.deviceSyncState.value.isPaired &&
-                !friendsManager.isSyncReceivedYtId(finishedYtId)
-            ) {
-                val dlTitle = downloadManager.currentProgress.value.title.ifBlank { finishedYtId }
-                friendsManager.notifyLocalDownloadForSync(finishedYtId, dlTitle)
-            }
+        downloadManager.onDownloadFinishedListener = {
+            refreshLocalTracksAsync()
             Toast.makeText(this, "✓ Parça kütüphaneye eklendi!", Toast.LENGTH_SHORT).show()
-        }
-
-        friendsManager.onDeviceSyncTracksReceived = { items ->
-            runOnUiThread {
-                var queued = 0
-                for ((ytId, title) in items) {
-                    if (MusicScanner.findExactLocalTrackForYoutube(tracks, title, ytId.ifBlank { null }) < 0) {
-                        downloadManager.startDownload(ytId, title, "")
-                        queued++
-                    }
-                }
-                if (queued > 0) {
-                    Toast.makeText(
-                        this,
-                        "Eşli cihazdan $queued eksik parça otomatik indiriliyor...",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
-            }
         }
 
         downloadManager.onCancelPlaylistQueue = {
@@ -260,39 +238,24 @@ class MainActivity : ComponentActivity() {
         initMediaController()
 
         if (savedInstanceState == null) {
-            handleDownloadActionIntent(intent)
             handleIncomingPlaylistIntent(intent)
         }
 
         setContent {
-            LaunchedEffect(isLightTheme) {
-                WindowCompat.getInsetsController(window, window.decorView)?.apply {
-                    isAppearanceLightStatusBars = isLightTheme
-                    isAppearanceLightNavigationBars = isLightTheme
-                }
-            }
-            AurnsTheme(lightTheme = isLightTheme) {
+            AurnsTheme {
                 MainScreen(
                     tracks = tracks,
-                    userPlaylists = userPlaylists,
-                    activePlaylistId = activePlaylistId,
                     currentTrackIndex = currentTrackIndex,
-                    activeOnlineTrack = activeOnlineTrack,
-                    loadingStreamVideoId = loadingStreamVideoId,
                     isPlaying = isPlaying,
                     isShuffle = isShuffle,
                     repeatMode = repeatMode,
                     isMuted = isMuted,
-                    isLightTheme = isLightTheme,
                     hasCustomFolder = !customFolderUri.isNullOrBlank(),
                     currentPositionFlow = currentPositionFlow,
                     durationFlow = durationFlow,
                     downloadManager = downloadManager,
                     friendsManager = friendsManager,
                     onPlayTrack = { index -> playTrack(index) },
-                    onPlayOnlinePlaylistTrack = { tr -> streamOnlinePlaylistTrack(tr) },
-                    onStreamYoutube = { res, queue -> streamYoutubeDirect(res, queue) },
-                    onImportSpotifyPlaylist = { spData, dlAll -> importSpotifyPlaylist(spData, dlAll) },
                     onTogglePlay = { togglePlayPause() },
                     onSeek = { sec -> seekTo(sec) },
                     onNext = { playNext(fromAutoEnd = false) },
@@ -306,11 +269,6 @@ class MainActivity : ComponentActivity() {
                         playerPrefs.edit().putInt("repeat_mode", repeatMode).apply()
                     },
                     onToggleMute = { toggleMute() },
-                    onSetLightTheme = { light ->
-                        isLightTheme = light
-                        playerPrefs.edit().putBoolean("light_theme", light).apply()
-                    },
-                    onSetJamKeepDownloads = { keep -> persistJamKeepDownloads(keep) },
                     onStartAppUpdate = { versionStr -> startInAppSelfUpdate(versionStr) },
                     onPickSpecificFolder = { folderPickerLauncher.launch(null) },
                     onScanAllDeviceMusic = {
@@ -331,7 +289,7 @@ class MainActivity : ComponentActivity() {
                             )
                         )
                     },
-                    onExportPlaylist = { targetPl -> exportSmartPlaylist(targetPl) },
+                    onExportPlaylist = { exportSmartPlaylist() },
                     onClearTracks = {
                         tracks.clear()
                         currentTrackIndex = -1
@@ -342,93 +300,14 @@ class MainActivity : ComponentActivity() {
                     onShareSingleTrack = { track -> shareSingleTrack(track) },
                     onRemoveTrackFromList = { track ->
                         hiddenTrackIds.add(track.id)
-                        removeTrackEverywhereFromUserPlaylists(track)
                         removeTrackEntryById(track.id)
                         savePlaylistPersistence()
                     },
                     onDeleteTrackFromDevice = { track -> deleteTrackFromDevice(track) },
-                    onMoveTrack = { from, to -> moveTrack(from, to) },
-                    onMoveCommit = {
+                    onMoveTrack = { from, to ->
+                        moveTrack(from, to)
                         savePlaylistPersistence()
-                        saveUserPlaylistsToDisk(userPlaylists)
-                    },
-                    onSelectPlaylist = { id ->
-                        activePlaylistId = id
-                        if (id == null) {
-                            playerPrefs.edit().remove("active_playlist_id").apply()
-                        } else {
-                            playerPrefs.edit().putString("active_playlist_id", id).apply()
-                        }
-                    },
-                    onCreatePlaylist = { name, initialTracks ->
-                        val (updated, created) = UserPlaylistStore.createPlaylist(userPlaylists, name)
-                        if (created != null) {
-                            val finalLists = if (initialTracks.isNotEmpty()) {
-                                UserPlaylistStore.addTracksToPlaylist(
-                                    updated,
-                                    created.id,
-                                    initialTracks.map { UserPlaylistStore.trackKeyFor(it) }
-                                )
-                            } else {
-                                activePlaylistId = created.id
-                                playerPrefs.edit().putString("active_playlist_id", created.id).apply()
-                                updated
-                            }
-                            userPlaylists = finalLists
-                            saveUserPlaylistsToDisk(finalLists)
-                            Toast.makeText(this, "✓ \"${created.name}\" oluşturuldu", Toast.LENGTH_SHORT).show()
-                        }
-                    },
-                    onRenamePlaylist = { id, newName ->
-                        val updated = UserPlaylistStore.renamePlaylist(userPlaylists, id, newName)
-                        userPlaylists = updated
-                        saveUserPlaylistsToDisk(updated)
-                    },
-                    onDeletePlaylist = { id ->
-                        val updated = UserPlaylistStore.deletePlaylist(userPlaylists, id)
-                        userPlaylists = updated
-                        if (activePlaylistId == id) {
-                            activePlaylistId = null
-                            playerPrefs.edit().remove("active_playlist_id").apply()
-                        }
-                        saveUserPlaylistsToDisk(updated)
-                    },
-                    onAddTracksToPlaylist = { playlistId, tracksToAdd ->
-                        val updated = UserPlaylistStore.addTracksToPlaylist(
-                            userPlaylists,
-                            playlistId,
-                            tracksToAdd.map { UserPlaylistStore.trackKeyFor(it) }
-                        )
-                        userPlaylists = updated
-                        saveUserPlaylistsToDisk(updated)
-                        val plName = updated.firstOrNull { it.id == playlistId }?.name ?: "Liste"
-                        Toast.makeText(this, "✓ \"$plName\" listesine eklendi", Toast.LENGTH_SHORT).show()
-                    },
-                    onRemoveTrackFromActivePlaylist = { track ->
-                        val plId = activePlaylistId ?: return@MainScreen
-                        val key = UserPlaylistStore.trackKeyFor(track)
-                        var updated = UserPlaylistStore.removeTrackFromPlaylist(userPlaylists, plId, key)
-                        if (track.uri.toString() != key) {
-                            updated = UserPlaylistStore.removeTrackFromPlaylist(updated, plId, track.uri.toString())
-                        }
-                        userPlaylists = updated
-                        saveUserPlaylistsToDisk(updated)
-                    },
-                    onMovePlaylistTrack = { from, to ->
-                        val plId = activePlaylistId ?: return@MainScreen
-                        userPlaylists = UserPlaylistStore.moveTrackInPlaylist(userPlaylists, plId, from, to)
-                    },
-                    onDownloadOnlineTrack = { track -> downloadOnlineTrackItem(track) },
-                    onDownloadMultipleOnlineTracks = { list -> downloadMultipleOnlineTrackItems(list) },
-                    pendingJsonImportChoices = pendingJsonImportChoices,
-                    onConfirmJsonImport = { imported, dlAll ->
-                        pendingJsonImportChoices = null
-                        finalizeJsonPlaylistsImport(imported, dlAll)
-                    },
-                    onDismissJsonImport = { pendingJsonImportChoices = null },
-                    pendingJamRuntimeAskTitle = pendingJamRuntimeAskTitle,
-                    onSelectJamRuntimePref = { choice -> resolveJamRuntimeAskChoice(choice) },
-                    onDismissJamRuntimeAsk = { pendingJamRuntimeAskTitle = null }
+                    }
                 )
             }
         }
@@ -437,36 +316,12 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleDownloadActionIntent(intent)
         handleIncomingPlaylistIntent(intent)
-    }
-
-    private fun handleDownloadActionIntent(incoming: Intent?) {
-        val action = incoming?.action ?: return
-        when (action) {
-            DownloadNotificationHelper.ACTION_PAUSE -> downloadManager.pauseDownloads()
-            DownloadNotificationHelper.ACTION_RESUME -> downloadManager.resumeDownloads()
-            DownloadNotificationHelper.ACTION_CANCEL -> downloadManager.cancelActiveDownload()
-        }
     }
 
     private fun handleIncomingPlaylistIntent(incoming: Intent?) {
         if (incoming?.action == Intent.ACTION_VIEW) {
             val dataUri = incoming.data ?: return
-            if (dataUri.scheme == "aurns" && dataUri.host == "friend") {
-                val friendTag = dataUri.getQueryParameter("tag")?.trim().orEmpty()
-                if (friendTag.isNotEmpty()) {
-                    lifecycleScope.launch {
-                        val res = friendsManager.checkUserAndSendRequest(friendTag)
-                        Toast.makeText(
-                            this@MainActivity,
-                            if (res.isSuccess) "✓ Arkadaşlık isteği gönderildi: $friendTag" else "Kullanıcı bulunamadı: $friendTag",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                }
-                return
-            }
             lifecycleScope.launch {
                 // İlk açılışta yerel parça taramasının tamamlanmasına kısa süre tanı
                 delay(350)
@@ -493,238 +348,11 @@ class MainActivity : ComponentActivity() {
         jamWantYtId = ""
     }
 
-    private fun persistJamKeepDownloads(keep: Boolean) {
-        jamKeepDownloads = keep
-        playerPrefs.edit().putBoolean("jam_keep_downloads", keep).apply()
-    }
-
-    private fun getEffectiveJamPrefForSession(): Int {
-        if (jamSessionPrefOverride in 1..3) return jamSessionPrefOverride
-        val st = friendsManager.jamState.value
-        val peerTag = st.members.firstOrNull()?.tag ?: st.lastInvitedTag
-        return if (peerTag.isNotBlank()) friendsManager.getFriendJamPref(peerTag) else if (jamKeepDownloads) 2 else 3
-    }
-
-    private fun resolveJamRuntimeAskChoice(choice: Int) {
-        pendingJamRuntimeAskTitle = null
-        val pref = if (choice in 1..3) choice else 3
-        jamSessionPrefOverride = pref
-        jamSessionAskShown = true
-        persistJamKeepDownloads(pref == 2)
-        if (jamWantTitle.isNotBlank() || jamWantYtId.isNotBlank()) {
-            startJamMissingTrackByPref(pref, jamWantTitle, jamWantYtId)
-        }
-    }
-
-    private fun startJamMissingTrackByPref(pref: Int, title: String, ytId: String) {
-        jamAutoDlJob?.cancel()
-        val displayTitle = title.ifBlank { "Ortak Jam Parçası" }
-
-        if (pref == 1) {
-            friendsManager.setJamSyncStatus("⚡ Akıştan açılıyor: $displayTitle", isDownloading = false)
-            jamAutoDlJob = lifecycleScope.launch {
-                try {
-                    var targetVideoId = if (ytId.length == 11) ytId else ""
-                    var dlTitle = displayTitle
-                    var dlArtist = ""
-                    if (targetVideoId.isEmpty() && title.isNotBlank()) {
-                        val best = withContext(Dispatchers.IO) {
-                            InnertubeResolver.search(title).firstOrNull()
-                        }
-                        if (best != null) {
-                            targetVideoId = best.videoId
-                            if (dlTitle == "Ortak Jam Parçası") dlTitle = best.title
-                            dlArtist = best.artist
-                        }
-                    }
-                    if (!isActive || targetVideoId.isEmpty()) {
-                        friendsManager.setJamSyncStatus("Akış kaynağı bulunamadı", isDownloading = false)
-                        return@launch
-                    }
-                    val stream = withContext(Dispatchers.IO) {
-                        InnertubeResolver.resolveAudioStream(targetVideoId, preferIosFirst = false)
-                    }
-                    if (!isActive || (!friendsManager.jamState.value.isActive && !friendsManager.jamState.value.isInviting)) return@launch
-                    if (stream == null || stream.url.isBlank()) {
-                        friendsManager.setJamSyncStatus("Ortak akış açılamadı", isDownloading = false)
-                        return@launch
-                    }
-                    StreamPlaybackHeaders.userAgent = stream.userAgent.ifBlank { InnertubeResolver.UA_VISIONOS }
-                    val artUri = Uri.parse("https://i.ytimg.com/vi/$targetVideoId/mqdefault.jpg")
-                    val onlineTrack = Track(
-                        id = -abs(targetVideoId.hashCode().toLong()).let { if (it == 0L) 1L else it },
-                        title = dlTitle,
-                        artist = "${dlArtist.ifBlank { "YouTube" }} • Çevrimiçi Jam",
-                        durationSec = 0,
-                        path = UserPlaylistStore.formatOnlineYtKey(targetVideoId, dlTitle, dlArtist),
-                        uri = Uri.parse(stream.url),
-                        albumArtUri = artUri,
-                        ytId = targetVideoId
-                    )
-                    val catchUpMs = computeWantedJamLiveMs()
-                    val shouldPlay = jamWantPlaying
-                    currentTrackIndex = -1
-                    activeOnlineTrack = onlineTrack
-                    lastOnlinePositionMs = catchUpMs
-                    isRecoveringOnlineStream = false
-                    isPlaying = shouldPlay
-                    currentPositionFlow.value = (catchUpMs / 1000L).toInt()
-                    mediaController?.let { p ->
-                        val meta = MediaMetadata.Builder()
-                            .setTitle(onlineTrack.title)
-                            .setArtist(onlineTrack.artist)
-                            .setArtworkUri(artUri)
-                            .build()
-                        val mediaItem = MediaItem.Builder()
-                            .setUri(onlineTrack.uri)
-                            .setMediaMetadata(meta)
-                            .build()
-                        p.setMediaItem(mediaItem, catchUpMs)
-                        p.prepare()
-                        p.playWhenReady = shouldPlay
-                    }
-                    friendsManager.setJamSyncStatus("✓ İndirmeden canlı akış senkronize", isDownloading = false)
-                } finally {
-                    if (jamAutoDlJob == coroutineContext[Job]) jamAutoDlJob = null
-                }
-            }
-            return
-        }
-
-        if (pref == 2) persistJamKeepDownloads(true) else if (pref == 3) persistJamKeepDownloads(false)
-        friendsManager.setJamSyncStatus("⚡ Sende yok, indiriliyor: $displayTitle", isDownloading = true)
-        jamAutoDlJob = lifecycleScope.launch {
-            try {
-                var targetVideoId = if (ytId.length == 11) ytId else ""
-                var dlTitle = displayTitle
-                var dlArtist = ""
-                if (targetVideoId.isEmpty() && title.isNotBlank()) {
-                    val best = withContext(Dispatchers.IO) {
-                        InnertubeResolver.search(title).firstOrNull()
-                    }
-                    if (best != null) {
-                        targetVideoId = best.videoId
-                        if (dlTitle == "Ortak Jam Parçası") dlTitle = best.title
-                        dlArtist = best.artist
-                    }
-                }
-                if (!isActive || targetVideoId.isEmpty()) {
-                    friendsManager.setJamSyncStatus("Parça kaynağı bulunamadı", isDownloading = false)
-                    return@launch
-                }
-                val ok = downloadManager.downloadTrackSync(
-                    videoId = targetVideoId,
-                    title = dlTitle,
-                    artist = dlArtist,
-                    customHeadline = "⚡ JAM ORTAK PARÇA İNDİRİLİYOR"
-                )
-                if (!isActive || (!friendsManager.jamState.value.isActive && !friendsManager.jamState.value.isInviting)) return@launch
-                if (ok) {
-                    val currentPathsSnapshot = tracks.mapNotNull { it.path.takeIf { p -> p.isNotBlank() } }
-                    var matchIdx = -1
-                    val scanDelays = longArrayOf(220L, 350L, 500L)
-                    for (waitMs in scanDelays) {
-                        delay(waitMs)
-                        if (!isActive || (!friendsManager.jamState.value.isActive && !friendsManager.jamState.value.isInviting)) {
-                            return@launch
-                        }
-                        val updated = withContext(Dispatchers.IO) {
-                            val scanned = MusicScanner.scanLocalTracks(this@MainActivity, customFolderUri)
-                                .filterNot { it.id in hiddenTrackIds }
-                            mergeTracksPreservingOrder(scanned, currentPathsSnapshot)
-                        }
-                        applyUpdatedTrackList(updated)
-                        matchIdx = MusicScanner.findBestTrackMatch(
-                            tracks,
-                            jamWantTitle.ifBlank { dlTitle },
-                            targetVideoId
-                        )
-                        if (matchIdx >= 0) break
-                    }
-                    if (matchIdx >= 0) {
-                        if (tracks[matchIdx].path !in currentPathsSnapshot) {
-                            if (matchIdx > 0) {
-                                moveTrack(matchIdx, 0)
-                                matchIdx = 0
-                            }
-                            if (pref == 3 || !jamKeepDownloads) {
-                                jamTempDownloadedIds.add(tracks[matchIdx].id)
-                            }
-                        }
-                        savePlaylistPersistence()
-                        val catchUpMs = computeWantedJamLiveMs()
-                        val shouldPlay = jamWantPlaying
-                        jamWantTitle = ""
-                        jamWantYtId = ""
-                        friendsManager.setJamSyncStatus(
-                            "✓ Ortak parça indirildi • Canlı saniyeye eşitlendi",
-                            isDownloading = false
-                        )
-                        playTrack(
-                            index = matchIdx,
-                            startPosMs = catchUpMs,
-                            startPlaying = shouldPlay,
-                            isRemoteSync = true
-                        )
-                        friendsManager.requestJamPartnerState()
-                        delay(850)
-                        if (isActive && (friendsManager.jamState.value.isActive || friendsManager.jamState.value.isInviting)) {
-                            friendsManager.requestJamPartnerState()
-                        }
-                    } else {
-                        friendsManager.setJamSyncStatus("İndirilen parça eşleştirilemedi", isDownloading = false)
-                    }
-                } else {
-                    friendsManager.setJamSyncStatus("Ortak parça indirilemedi", isDownloading = false)
-                }
-            } finally {
-                if (jamAutoDlJob == coroutineContext[Job]) {
-                    jamAutoDlJob = null
-                }
-            }
-        }
-    }
-
-    private fun cleanupJamSessionTempTracks() {
-        val tempIds = jamTempDownloadedIds.toSet()
-        jamTempDownloadedIds.clear()
-        if (jamKeepDownloads || tempIds.isEmpty()) return
-
-        val targets = tracks.filter { it.id in tempIds }
-        if (targets.isEmpty()) return
-
-        for (tr in targets) {
-            hiddenTrackIds.add(tr.id)
-            removeTrackEverywhereFromUserPlaylists(tr)
-            removeTrackEntryById(tr.id)
-        }
-        savePlaylistPersistence()
-
-        val appContext = applicationContext
-        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
-            for (tr in targets) {
-                try {
-                    if (tr.uri.scheme == "file" && tr.path.isNotBlank()) {
-                        File(tr.path).delete()
-                    } else if (DocumentsContract.isDocumentUri(appContext, tr.uri)) {
-                        DocumentsContract.deleteDocument(appContext.contentResolver, tr.uri)
-                    } else {
-                        val rows = appContext.contentResolver.delete(tr.uri, null, null)
-                        if (rows == 0 && tr.path.isNotBlank()) {
-                            File(tr.path).delete()
-                        }
-                    }
-                } catch (_: Exception) {}
-            }
-        }
-    }
-
     private fun setupJamCallbacks() {
         // 1. Odadaki herhangi bir katılımcı şarkı açtığında veya durum bildirdiğinde (JAM_STATE)
         friendsManager.onRemoteJamStateRequest = { title, ytId, remotePlaying, posMs, recvTimeMs ->
             runOnUiThread {
-                val curJam = friendsManager.jamState.value
-                if (!curJam.isActive && !curJam.isInviting) return@runOnUiThread
+                if (!friendsManager.jamState.value.isActive) return@runOnUiThread
 
                 val netElapsed = (System.currentTimeMillis() - recvTimeMs).coerceIn(0L, 5000L)
                 val liveMs = (posMs + if (remotePlaying) (netElapsed + 45L) else 0L).coerceAtLeast(0L)
@@ -794,22 +422,96 @@ class MainActivity : ComponentActivity() {
                     return@runOnUiThread
                 }
 
-                val effPref = getEffectiveJamPrefForSession()
-                if (effPref == 0 && !jamSessionAskShown) {
-                    jamSessionAskShown = true
-                    pendingJamRuntimeAskTitle = title.ifBlank { "Ortak Jam Parçası" }
-                    friendsManager.setJamSyncStatus("Jam müzik tercihiniz bekleniyor...", isDownloading = false)
-                    return@runOnUiThread
+                jamAutoDlJob?.cancel()
+                val displayTitle = title.ifBlank { "Ortak Jam Parçası" }
+                friendsManager.setJamSyncStatus("⚡ Sende yok, indiriliyor: $displayTitle", isDownloading = true)
+
+                jamAutoDlJob = lifecycleScope.launch {
+                    try {
+                        var targetVideoId = if (ytId.length == 11) ytId else ""
+                        var dlTitle = displayTitle
+                        var dlArtist = ""
+
+                        if (targetVideoId.isEmpty() && title.isNotBlank()) {
+                            val best = withContext(Dispatchers.IO) {
+                                InnertubeResolver.search(title).firstOrNull()
+                            }
+                            if (best != null) {
+                                targetVideoId = best.videoId
+                                if (dlTitle == "Ortak Jam Parçası") dlTitle = best.title
+                                dlArtist = best.artist
+                            }
+                        }
+
+                        if (!isActive || targetVideoId.isEmpty()) {
+                            friendsManager.setJamSyncStatus("Parça kaynağı bulunamadı", isDownloading = false)
+                            return@launch
+                        }
+
+                        val ok = downloadManager.downloadTrackSync(
+                            videoId = targetVideoId,
+                            title = dlTitle,
+                            artist = dlArtist,
+                            customHeadline = "⚡ JAM ORTAK PARÇA İNDİRİLİYOR"
+                        )
+
+                        if (!isActive || !friendsManager.jamState.value.isActive) return@launch
+
+                        if (ok) {
+                            // MediaStore kaydının tamamlanması için kısa bekleme ve kütüphane yenileme
+                            delay(180)
+                            val updated = withContext(Dispatchers.IO) {
+                                MusicScanner.scanLocalTracks(this@MainActivity, customFolderUri)
+                                    .filterNot { it.id in hiddenTrackIds }
+                            }
+                            applyUpdatedTrackList(updated)
+
+                            val matchIdx = MusicScanner.findBestTrackMatch(
+                                tracks,
+                                jamWantTitle.ifBlank { dlTitle },
+                                targetVideoId
+                            )
+                            if (matchIdx >= 0) {
+                                val catchUpMs = computeWantedJamLiveMs()
+                                val shouldPlay = jamWantPlaying
+                                jamWantTitle = ""
+                                jamWantYtId = ""
+
+                                friendsManager.setJamSyncStatus(
+                                    "✓ Ortak parça indirildi • Canlı saniyeye eşitlendi",
+                                    isDownloading = false
+                                )
+                                playTrack(
+                                    index = matchIdx,
+                                    startPosMs = catchUpMs,
+                                    startPlaying = shouldPlay,
+                                    isRemoteSync = true
+                                )
+                                // İndirme biter bitmez anlık faz kilidi için odaya güncel milisaniyeyi sor!
+                                friendsManager.requestJamPartnerState()
+                                delay(850)
+                                if (isActive && friendsManager.jamState.value.isActive) {
+                                    friendsManager.requestJamPartnerState()
+                                }
+                            } else {
+                                friendsManager.setJamSyncStatus("İndirilen parça eşleştirilemedi", isDownloading = false)
+                            }
+                        } else {
+                            friendsManager.setJamSyncStatus("Ortak parça indirilemedi", isDownloading = false)
+                        }
+                    } finally {
+                        if (jamAutoDlJob == coroutineContext[Job]) {
+                            jamAutoDlJob = null
+                        }
+                    }
                 }
-                startJamMissingTrackByPref(if (effPref in 1..3) effPref else 3, title, ytId)
             }
         }
 
         // 2. Odadaki bir katılımcı duraklattığında, devam ettirdiğinde veya sardığında (JAM_POS)
         friendsManager.onRemoteJamPosRequest = { playFlag, posMs, recvTimeMs ->
             runOnUiThread {
-                val curJam = friendsManager.jamState.value
-                if (!curJam.isActive && !curJam.isInviting) return@runOnUiThread
+                if (!friendsManager.jamState.value.isActive) return@runOnUiThread
 
                 // Şarkı şu an arka planda indiriliyorsa hedef saniye ve çalma durumunu canlı güncelle!
                 if (jamAutoDlJob?.isActive == true) {
@@ -858,17 +560,17 @@ class MainActivity : ComponentActivity() {
         // 3. Odaya yeni katılan veya indirmesini bitiren bir üye anlık milisaniyemizi sorduğunda (JAM_ASK)
         friendsManager.onRemoteJamAskRequest = { requesterTag ->
             runOnUiThread {
-                val tr = tracks.getOrNull(currentTrackIndex) ?: activeOnlineTrack
-                if (jamAutoDlJob?.isActive != true && tr != null) {
-                    val playingNow = mediaController?.isPlaying ?: isPlaying
-                    val posMs = (mediaController?.currentPosition ?: currentPositionFlow.value.toLong()).coerceAtLeast(0L)
-                    friendsManager.sendJamStateToPeer(
-                        targetTag = requesterTag,
-                        title = tr.title,
-                        ytId = tr.ytId ?: "",
-                        isPlaying = playingNow,
-                        posMs = posMs
-                    )
+                if (jamAutoDlJob?.isActive != true && currentTrackIndex in tracks.indices) {
+                    val tr = tracks[currentTrackIndex]
+                    mediaController?.let { p ->
+                        friendsManager.sendJamStateToPeer(
+                            targetTag = requesterTag,
+                            title = tr.title,
+                            ytId = tr.ytId ?: "",
+                            isPlaying = p.isPlaying,
+                            posMs = p.currentPosition.coerceAtLeast(0L)
+                        )
+                    }
                 }
             }
         }
@@ -876,10 +578,6 @@ class MainActivity : ComponentActivity() {
         friendsManager.onJamRoomClosed = {
             runOnUiThread {
                 cancelJamAutoDownload()
-                cleanupJamSessionTempTracks()
-                jamSessionPrefOverride = -1
-                jamSessionAskShown = false
-                pendingJamRuntimeAskTitle = null
             }
         }
     }
@@ -918,222 +616,116 @@ class MainActivity : ComponentActivity() {
         } else if (currentTrackIndex >= tracks.size) {
             currentTrackIndex = -1
         }
-        // R3: İndirilen şarkıları özel çalma listelerindeki AKIŞ (aurns://) yerleriyle otomatik eşleştir
-        if (userPlaylists.any { pl -> pl.trackKeys.any { UserPlaylistStore.isOnlineKey(it) } }) {
-            var curLists = userPlaylists
-            for (tr in newList) {
-                val localKey = UserPlaylistStore.trackKeyFor(tr)
-                if (localKey.isBlank() || UserPlaylistStore.isOnlineKey(localKey)) continue
-                curLists = UserPlaylistStore.promoteMatchingOnlineTracks(
-                    lists = curLists,
-                    localTrackKey = localKey,
-                    localMatch = TrackMatchInput(tr.title, tr.artist, tr.ytId, tr.path)
-                )
-            }
-            if (curLists != userPlaylists) {
-                userPlaylists = curLists
-                saveUserPlaylistsToDisk(curLists)
-            }
-        }
     }
-
-    private data class TrackPersistSnapshot(
-        val id: Long,
-        val path: String,
-        val title: String,
-        val artist: String
-    )
 
     private fun savePlaylistPersistence() {
-        val orderSnapshot = tracks.map { TrackPersistSnapshot(it.id, it.path, it.title, it.artist) }
-        val hiddenSnapshot = hiddenTrackIds.toList()
-        val hiddenSet = hiddenSnapshot.map { it.toString() }.toSet()
-        playerPrefs.edit()
-            .putStringSet("hidden_track_ids", hiddenSet)
-            .apply()
+        try {
+            val hiddenSet = hiddenTrackIds.map { it.toString() }.toSet()
+            playerPrefs.edit()
+                .putStringSet("hidden_track_ids", hiddenSet)
+                .commit()
 
-        playlistPersistJob?.cancel()
-        playlistPersistJob = lifecycleScope.launch(Dispatchers.IO) {
-            delay(45)
-            withContext(NonCancellable) {
-                writePlaylistPersistenceToDisk(orderSnapshot, hiddenSnapshot)
+            val root = JSONObject().apply {
+                val orderArr = JSONArray()
+                for (t in tracks) {
+                    orderArr.put(JSONObject().apply {
+                        put("id", t.id)
+                        put("path", t.path)
+                        put("title", t.title)
+                        put("artist", t.artist)
+                    })
+                }
+                put("order", orderArr)
+                val hiddenArr = JSONArray()
+                for (hid in hiddenTrackIds) {
+                    hiddenArr.put(hid)
+                }
+                put("hidden", hiddenArr)
             }
-        }
-    }
-
-    private fun writePlaylistPersistenceToDisk(
-        orderSnapshot: List<TrackPersistSnapshot>,
-        hiddenSnapshot: List<Long>
-    ) {
-        synchronized(playlistPersistLock) {
+            val jsonStr = root.toString()
+            File(filesDir, "aurns_playlist.json").writeText(jsonStr)
             try {
-                val root = JSONObject().apply {
-                    val orderArr = JSONArray()
-                    for (t in orderSnapshot) {
-                        orderArr.put(JSONObject().apply {
-                            put("id", t.id)
-                            put("path", t.path)
-                            put("title", t.title)
-                            put("artist", t.artist)
-                        })
-                    }
-                    put("order", orderArr)
-                    val hiddenArr = JSONArray()
-                    for (hid in hiddenSnapshot) {
-                        hiddenArr.put(hid)
-                    }
-                    put("hidden", hiddenArr)
-                }
-                val jsonStr = root.toString()
-                val intFile = File(filesDir, "aurns_playlist.json")
-                val intTmp = File(filesDir, "aurns_playlist.json.tmp")
-                intTmp.writeText(jsonStr)
-                if (!intTmp.renameTo(intFile)) {
-                    intFile.writeText(jsonStr)
-                    intTmp.delete()
-                }
-                try {
-                    val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "Aurns")
-                    dir.mkdirs()
-                    val extFile = File(dir, ".aurns_playlist.json")
-                    extFile.writeText(jsonStr)
-                } catch (_: Exception) {}
+                val extFile = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "Aurns/.aurns_playlist.json")
+                extFile.parentFile?.mkdirs()
+                extFile.writeText(jsonStr)
             } catch (_: Exception) {}
-        }
-    }
-
-    private fun mergeTracksPreservingOrder(scanned: List<Track>, preferredPaths: List<String>): List<Track> {
-        val orderPaths = if (preferredPaths.isNotEmpty()) preferredPaths else loadSavedPlaylistPersistence().first
-        return PlaylistHelpers.mergePreservingOrder(
-            scanned = scanned,
-            preferredKeys = orderPaths,
-            keySelector = { it.path },
-            idSelector = { it.id },
-            hiddenIds = hiddenTrackIds,
-            newItemsFirst = true
-        )
+        } catch (_: Exception) {}
     }
 
     private fun loadSavedPlaylistPersistence(): Pair<List<String>, Set<Long>> {
         val savedPaths = mutableListOf<String>()
         val savedHidden = mutableSetOf<Long>()
-        synchronized(playlistPersistLock) {
-            try {
-                val prefHidden = playerPrefs.getStringSet("hidden_track_ids", null)
-                if (prefHidden != null) {
-                    for (s in prefHidden) {
-                        s.toLongOrNull()?.let { savedHidden.add(it) }
-                    }
+        try {
+            val prefHidden = playerPrefs.getStringSet("hidden_track_ids", null)
+            if (prefHidden != null) {
+                for (s in prefHidden) {
+                    s.toLongOrNull()?.let { savedHidden.add(it) }
                 }
+            }
 
-                var fileContent: String? = null
-                val intFile = File(filesDir, "aurns_playlist.json")
-                if (intFile.exists()) {
-                    fileContent = intFile.readText()
-                } else {
-                    val extFile = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "Aurns/.aurns_playlist.json")
-                    if (extFile.exists()) {
-                        fileContent = extFile.readText()
-                    }
+            var fileContent: String? = null
+            val intFile = File(filesDir, "aurns_playlist.json")
+            if (intFile.exists()) {
+                fileContent = intFile.readText()
+            } else {
+                val extFile = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "Aurns/.aurns_playlist.json")
+                if (extFile.exists()) {
+                    fileContent = extFile.readText()
                 }
+            }
 
-                if (!fileContent.isNullOrBlank()) {
-                    val root = JSONObject(fileContent)
-                    val orderArr = root.optJSONArray("order")
-                    if (orderArr != null) {
-                        for (i in 0 until orderArr.length()) {
-                            val obj = orderArr.getJSONObject(i)
-                            val p = obj.optString("path", "")
-                            if (p.isNotBlank()) savedPaths.add(p)
-                        }
-                    }
-                    val hiddenArr = root.optJSONArray("hidden")
-                    if (hiddenArr != null) {
-                        for (i in 0 until hiddenArr.length()) {
-                            savedHidden.add(hiddenArr.getLong(i))
-                        }
+            if (!fileContent.isNullOrBlank()) {
+                val root = JSONObject(fileContent)
+                val orderArr = root.optJSONArray("order")
+                if (orderArr != null) {
+                    for (i in 0 until orderArr.length()) {
+                        val obj = orderArr.getJSONObject(i)
+                        val p = obj.optString("path", "")
+                        if (p.isNotBlank()) savedPaths.add(p)
                     }
                 }
-            } catch (_: Exception) {}
-        }
+                val hiddenArr = root.optJSONArray("hidden")
+                if (hiddenArr != null) {
+                    for (i in 0 until hiddenArr.length()) {
+                        savedHidden.add(hiddenArr.getLong(i))
+                    }
+                }
+            }
+        } catch (_: Exception) {}
         return Pair(savedPaths, savedHidden)
     }
 
-    private fun refreshLocalTracksAsync(
-        toastOnComplete: Boolean = false,
-        initialDelayMs: Long = 0L,
-        expectedVideoId: String = ""
-    ) {
-        val currentSnapshot = tracks.mapNotNull { it.path.takeIf { p -> p.isNotBlank() } }
+    private fun refreshLocalTracksAsync(toastOnComplete: Boolean = false) {
         lifecycleScope.launch {
-            if (initialDelayMs > 0L) {
-                delay(initialDelayMs)
+            val list = withContext(Dispatchers.IO) {
+                val scanned = MusicScanner.scanLocalTracks(this@MainActivity, customFolderUri)
+                    .filterNot { it.id in hiddenTrackIds }
+
+                val (savedPaths, _) = loadSavedPlaylistPersistence()
+                if (savedPaths.isNotEmpty()) {
+                    val pathMap = scanned.associateBy { it.path }
+                    val ordered = mutableListOf<Track>()
+                    val usedPaths = HashSet<String>()
+                    for (p in savedPaths) {
+                        val tr = pathMap[p]
+                        if (tr != null && tr.id !in hiddenTrackIds && usedPaths.add(p)) {
+                            ordered.add(tr)
+                        }
+                    }
+                    for (tr in scanned) {
+                        if (!usedPaths.contains(tr.path)) {
+                            ordered.add(tr)
+                        }
+                    }
+                    ordered
+                } else {
+                    scanned
+                }
             }
-            val attempts = if (expectedVideoId.isNotBlank()) 2 else 1
-            var finalList: List<Track> = emptyList()
-            for (attempt in 0 until attempts) {
-                val snap = if (attempt == 0) currentSnapshot else tracks.mapNotNull { it.path.takeIf { p -> p.isNotBlank() } }
-                val rawScanned = withContext(Dispatchers.IO) {
-                    MusicScanner.scanLocalTracks(this@MainActivity, customFolderUri)
-                }
-                if (expectedVideoId.isNotBlank()) {
-                    rawScanned.filter { it.ytId.equals(expectedVideoId, ignoreCase = true) }
-                        .forEach { hiddenTrackIds.remove(it.id) }
-                }
-                val filtered = rawScanned.filterNot { it.id in hiddenTrackIds }
-                finalList = withContext(Dispatchers.IO) {
-                    mergeTracksPreservingOrder(filtered, snap)
-                }
-                val hasExpected = expectedVideoId.isBlank() ||
-                    finalList.any { it.ytId.equals(expectedVideoId, ignoreCase = true) }
-                if (hasExpected || attempt == attempts - 1) break
-                delay(480L)
-            }
-            applyUpdatedTrackList(finalList)
-            savePlaylistPersistence()
+            applyUpdatedTrackList(list)
             if (toastOnComplete) {
-                Toast.makeText(this@MainActivity, "✓ ${finalList.size} parça yüklendi", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@MainActivity, "✓ ${list.size} parça yüklendi", Toast.LENGTH_SHORT).show()
             }
-        }
-    }
-
-    private fun loadUserPlaylistsFromDisk(): List<UserPlaylist> {
-        return try {
-            val intFile = File(filesDir, "aurns_user_playlists.json")
-            val content = if (intFile.exists()) {
-                intFile.readText(Charsets.UTF_8)
-            } else {
-                val extFile = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "Aurns/.aurns_user_playlists.json")
-                if (extFile.exists()) extFile.readText(Charsets.UTF_8) else ""
-            }
-            if (content.isBlank()) emptyList() else UserPlaylistStore.fromJsonString(content)
-        } catch (_: Exception) {
-            emptyList()
-        }
-    }
-
-    private fun saveUserPlaylistsToDisk(lists: List<UserPlaylist>) {
-        val json = UserPlaylistStore.toJsonString(lists)
-        lifecycleScope.launch(Dispatchers.IO) {
-            try {
-                File(filesDir, "aurns_user_playlists.json").writeText(json, Charsets.UTF_8)
-                val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "Aurns")
-                dir.mkdirs()
-                File(dir, ".aurns_user_playlists.json").writeText(json, Charsets.UTF_8)
-            } catch (_: Exception) {}
-        }
-    }
-
-    private fun removeTrackEverywhereFromUserPlaylists(track: Track) {
-        val key = UserPlaylistStore.trackKeyFor(track)
-        var updated = UserPlaylistStore.removeTrackEverywhere(userPlaylists, key)
-        val uriKey = track.uri.toString()
-        if (uriKey != key) {
-            updated = UserPlaylistStore.removeTrackEverywhere(updated, uriKey)
-        }
-        if (updated != userPlaylists) {
-            userPlaylists = updated
-            saveUserPlaylistsToDisk(updated)
         }
     }
 
@@ -1171,62 +763,14 @@ class MainActivity : ComponentActivity() {
             mediaController?.addListener(object : Player.Listener {
                 override fun onIsPlayingChanged(playing: Boolean) {
                     isPlaying = playing
-                    progressHandler.removeCallbacks(progressRunnable)
-                    if (playing) {
-                        progressHandler.post(progressRunnable)
-                    }
                     val title = if (currentTrackIndex in tracks.indices) tracks[currentTrackIndex].title else ""
                     // Yalnızca arkadaş durum kartını günceller; Jam sıfırlama yayını yapmaz!
                     friendsManager.updateLocalPlaybackState(playing, title)
                 }
 
                 override fun onPlaybackStateChanged(playbackState: Int) {
-                    if (playbackState == Player.STATE_READY) {
-                        val p = mediaController ?: return
-                        if (isRecoveringOnlineStream) {
-                            if (activeOnlineTrack != null && p.isPlaying && p.currentPosition == 0L && lastOnlinePositionMs > 0L) {
-                                p.seekTo(lastOnlinePositionMs)
-                            }
-                            isRecoveringOnlineStream = false
-                        }
-                    } else if (playbackState == Player.STATE_ENDED) {
+                    if (playbackState == Player.STATE_ENDED) {
                         playNext(fromAutoEnd = true)
-                    }
-                }
-
-                override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                    val failed = activeOnlineTrack ?: return
-                    val ytId = failed.ytId?.takeIf { it.length == 11 } ?: return
-                    streamResolveJob?.cancel()
-                    streamResolveJob = lifecycleScope.launch {
-                        try {
-                            val stream = withContext(Dispatchers.IO) {
-                                InnertubeResolver.resolveAudioStream(ytId, preferIosFirst = false, bypassCache = true)
-                            }
-                            if (!isActive || activeOnlineTrack?.id != failed.id || stream == null || stream.url.isBlank()) return@launch
-                            StreamPlaybackHeaders.userAgent = stream.userAgent.ifBlank { InnertubeResolver.UA_VISIONOS }
-                            val mediaItem = MediaItem.Builder()
-                                .setUri(stream.url)
-                                .setMediaMetadata(
-                                    MediaMetadata.Builder()
-                                        .setTitle(failed.title)
-                                        .setArtist(failed.artist)
-                                        .apply { failed.albumArtUri?.let { setArtworkUri(it) } }
-                                        .build()
-                                )
-                                .build()
-                            isRecoveringOnlineStream = true
-                            mediaController?.apply {
-                                setMediaItem(mediaItem, lastOnlinePositionMs.coerceAtLeast(0L))
-                                prepare()
-                                playWhenReady = true
-                            }
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (_: Exception) {
-                            isRecoveringOnlineStream = false
-                            isPlaying = false
-                        }
                     }
                 }
             })
@@ -1237,200 +781,6 @@ class MainActivity : ComponentActivity() {
         }, MoreExecutors.directExecutor())
     }
 
-    private fun parseDurationTextToSec(durationText: String): Int {
-        val parts = durationText.trim().split(":").mapNotNull { it.trim().toIntOrNull() }
-        return when (parts.size) {
-            2 -> (parts[0] * 60 + parts[1]).coerceAtLeast(0)
-            3 -> (parts[0] * 3600 + parts[1] * 60 + parts[2]).coerceAtLeast(0)
-            else -> 0
-        }
-    }
-
-    private fun streamYoutubeDirect(item: SearchResult, searchList: List<SearchResult>) {
-        // 1. Parça cihazda birebir aynı video/parça olarak zaten inikse sıfır internetle yerelden çal!
-        val existingIdx = MusicScanner.findExactLocalTrackForYoutube(tracks, item.title, item.videoId)
-        if (existingIdx >= 0) {
-            if (currentTrackIndex == existingIdx) togglePlayPause() else playTrack(existingIdx)
-            return
-        }
-
-        // 2. Zaten bu çevrimiçi parça yüklüyse çal/duraklat geçişi yap
-        val curOnline = activeOnlineTrack
-        if (curOnline != null && curOnline.ytId.equals(item.videoId, ignoreCase = true)) {
-            if (loadingStreamVideoId == null) togglePlayPause()
-            return
-        }
-
-        // 3. Diske hiçbir şarkı dosyası indirmeden doğrudan Innertube ses akışını aç
-        streamResolveJob?.cancel()
-        onlineSearchQueue = searchList
-        loadingStreamVideoId = item.videoId
-        val expectedDurSec = parseDurationTextToSec(item.durationText)
-        val artUri = item.thumbnailUrl.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
-            ?: Uri.parse("https://i.ytimg.com/vi/${item.videoId}/mqdefault.jpg")
-        val onlineId = -abs(item.videoId.hashCode().toLong()).let { if (it == 0L) 1L else it }
-
-        streamResolveJob = lifecycleScope.launch {
-            val stream = withContext(Dispatchers.IO) {
-                InnertubeResolver.resolveAudioStream(item.videoId, preferIosFirst = false)
-            }
-            if (!isActive || loadingStreamVideoId != item.videoId) return@launch
-            loadingStreamVideoId = null
-            if (stream == null || stream.url.isBlank()) {
-                Toast.makeText(this@MainActivity, "Çevrimiçi akış açılamadı, tekrar deneyin", Toast.LENGTH_SHORT).show()
-                return@launch
-            }
-
-            StreamPlaybackHeaders.userAgent = stream.userAgent.ifBlank { InnertubeResolver.UA_VISIONOS }
-            val onlineTrack = Track(
-                id = onlineId,
-                title = item.title,
-                artist = "${item.artist.ifBlank { "YouTube" }} • Çevrimiçi",
-                durationSec = expectedDurSec,
-                path = "",
-                uri = Uri.parse(stream.url),
-                albumArtUri = artUri,
-                ytId = item.videoId
-            )
-            currentTrackIndex = -1
-            activeOnlineTrack = onlineTrack
-            lastOnlinePositionMs = 0L
-            isRecoveringOnlineStream = false
-            isPlaying = true
-            currentPositionFlow.value = 0
-            if (expectedDurSec > 0) durationFlow.value = expectedDurSec
-
-            val openAction = {
-                mediaController?.let { p ->
-                    val meta = MediaMetadata.Builder()
-                        .setTitle(onlineTrack.title)
-                        .setArtist(onlineTrack.artist)
-                        .setArtworkUri(artUri)
-                        .build()
-                    val mediaItem = MediaItem.Builder()
-                        .setUri(onlineTrack.uri)
-                        .setMediaMetadata(meta)
-                        .build()
-                    p.setMediaItem(mediaItem, 0L)
-                    p.prepare()
-                    p.playWhenReady = true
-                }
-                Unit
-            }
-            if (mediaController != null) openAction() else pendingControllerAction = openAction
-
-            friendsManager.updateLocalPlaybackState(true, onlineTrack.title)
-            val curJam = friendsManager.jamState.value
-            if (curJam.isActive || curJam.isInviting) {
-                cancelJamAutoDownload()
-                friendsManager.broadcastJamState(
-                    title = onlineTrack.title,
-                    ytId = item.videoId,
-                    isPlaying = true,
-                    posMs = 0L
-                )
-            }
-        }
-    }
-
-    private fun prefetchNextInActiveQueue(currentId: Long) {
-        val queue = resolveActiveQueueTracks()
-        if (queue.size < 2) return
-        val idx = queue.indexOfFirst { it.id == currentId }
-        val nxt = queue.getOrNull(if (idx >= 0) (idx + 1) % queue.size else 0) ?: return
-        if (!UserPlaylistStore.isOnlineKey(nxt.path)) return
-        val parsed = UserPlaylistStore.parseOnlineKey(nxt.path) ?: return
-        val vid = parsed.first
-        if (!vid.isNullOrBlank()) {
-            InnertubeResolver.prefetchAudioStream(vid)
-        } else if (parsed.second.isNotBlank()) {
-            InnertubeResolver.prefetchSearchTitle(parsed.second)
-        }
-    }
-
-    private fun streamOnlinePlaylistTrack(track: Track) {
-        val parsed = UserPlaylistStore.parseOnlineKey(track.path) ?: return
-        val curOnline = activeOnlineTrack
-        if (curOnline != null && curOnline.id == track.id && loadingStreamVideoId == null) {
-            togglePlayPause()
-            return
-        }
-
-        streamResolveJob?.cancel()
-        onlineSearchQueue = emptyList()
-        val loadingMarker = parsed.first ?: track.path
-        loadingStreamVideoId = loadingMarker
-        currentTrackIndex = -1
-        activeOnlineTrack = track
-        lastOnlinePositionMs = 0L
-        isRecoveringOnlineStream = false
-        isPlaying = true
-        currentPositionFlow.value = 0
-
-        streamResolveJob = lifecycleScope.launch {
-            val resolvedPair: Pair<String, com.aurns.player.downloader.StreamInfo>? = withContext(Dispatchers.IO) {
-                val directVid = parsed.first?.takeIf { it.length == 11 }
-                if (directVid != null) {
-                    val st = InnertubeResolver.resolveAudioStream(directVid, preferIosFirst = false)
-                        ?: InnertubeResolver.resolveAudioStream(directVid, preferIosFirst = false, bypassCache = true)
-                    if (st != null && st.url.isNotBlank()) directVid to st else null
-                } else {
-                    InnertubeResolver.resolvePlayableStreamForQuery(parsed.second)
-                }
-            }
-            if (!isActive || loadingStreamVideoId != loadingMarker) return@launch
-            loadingStreamVideoId = null
-            if (resolvedPair == null) {
-                isPlaying = false
-                Toast.makeText(this@MainActivity, "Parça çevrimiçi akış olarak açılamadı", Toast.LENGTH_SHORT).show()
-                return@launch
-            }
-            val (resolvedVid, stream) = resolvedPair
-
-            StreamPlaybackHeaders.userAgent = stream.userAgent.ifBlank { InnertubeResolver.UA_VISIONOS }
-            val artUri = Uri.parse("https://i.ytimg.com/vi/$resolvedVid/mqdefault.jpg")
-            val playingOnline = track.copy(
-                uri = Uri.parse(stream.url),
-                albumArtUri = artUri,
-                ytId = resolvedVid
-            )
-            activeOnlineTrack = playingOnline
-            isPlaying = true
-
-            val openAction = {
-                mediaController?.let { p ->
-                    val meta = MediaMetadata.Builder()
-                        .setTitle(playingOnline.title)
-                        .setArtist(playingOnline.artist)
-                        .setArtworkUri(artUri)
-                        .build()
-                    val mediaItem = MediaItem.Builder()
-                        .setUri(playingOnline.uri)
-                        .setMediaMetadata(meta)
-                        .build()
-                    p.setMediaItem(mediaItem, 0L)
-                    p.prepare()
-                    p.playWhenReady = true
-                }
-                Unit
-            }
-            if (mediaController != null) openAction() else pendingControllerAction = openAction
-
-            prefetchNextInActiveQueue(track.id)
-            friendsManager.updateLocalPlaybackState(true, playingOnline.title)
-            val curJam = friendsManager.jamState.value
-            if (curJam.isActive || curJam.isInviting) {
-                cancelJamAutoDownload()
-                friendsManager.broadcastJamState(
-                    title = playingOnline.title,
-                    ytId = resolvedVid,
-                    isPlaying = true,
-                    posMs = 0L
-                )
-            }
-        }
-    }
-
     private fun playTrack(
         index: Int,
         startPosMs: Long = 0L,
@@ -1438,11 +788,6 @@ class MainActivity : ComponentActivity() {
         isRemoteSync: Boolean = false
     ) {
         if (index !in tracks.indices) return
-        streamResolveJob?.cancel()
-        loadingStreamVideoId = null
-        activeOnlineTrack = null
-        lastOnlinePositionMs = 0L
-        isRecoveringOnlineStream = false
         currentTrackIndex = index
         val track = tracks[index]
         val safeStartMs = startPosMs.coerceAtLeast(0L)
@@ -1454,20 +799,8 @@ class MainActivity : ComponentActivity() {
 
         val openAction = {
             mediaController?.let { p ->
-                val artUri = track.ytId?.takeIf { it.length == 11 }
-                    ?.let { Uri.parse("https://i.ytimg.com/vi/$it/mqdefault.jpg") }
-                    ?: track.albumArtUri
-                val meta = MediaMetadata.Builder()
-                    .setTitle(track.title)
-                    .setArtist(track.artist)
-                    .apply { if (artUri != null) setArtworkUri(artUri) }
-                    .build()
-                val mediaItem = MediaItem.Builder()
-                    .setUri(track.uri)
-                    .setMediaMetadata(meta)
-                    .build()
                 // Atomik milisaniye açılışı: 00:00'dan tek bir ses örneği bile çalmadan doğrudan hedef milisaniyede başlar!
-                p.setMediaItem(mediaItem, safeStartMs)
+                p.setMediaItem(MediaItem.fromUri(track.uri), safeStartMs)
                 p.prepare()
                 p.playWhenReady = startPlaying
             }
@@ -1481,8 +814,7 @@ class MainActivity : ComponentActivity() {
         }
 
         friendsManager.updateLocalPlaybackState(startPlaying, track.title)
-        val curJam = friendsManager.jamState.value
-        if (!isRemoteSync && (curJam.isActive || curJam.isInviting)) {
+        if (!isRemoteSync && friendsManager.jamState.value.isActive) {
             cancelJamAutoDownload()
             friendsManager.broadcastJamState(
                 title = track.title,
@@ -1494,8 +826,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun togglePlayPause() {
-        val activeTrack = tracks.getOrNull(currentTrackIndex) ?: activeOnlineTrack
-        if (activeTrack == null) {
+        if (currentTrackIndex !in tracks.indices) {
             if (tracks.isNotEmpty()) {
                 playTrack(0)
             }
@@ -1503,21 +834,19 @@ class MainActivity : ComponentActivity() {
         }
         mediaController?.let { p ->
             val curPosMs = p.currentPosition.coerceAtLeast(0L)
-            val title = activeTrack.title
-            val curJam = friendsManager.jamState.value
-            val inJam = curJam.isActive || curJam.isInviting
+            val title = if (currentTrackIndex in tracks.indices) tracks[currentTrackIndex].title else ""
             if (p.isPlaying) {
                 p.pause()
                 isPlaying = false
                 friendsManager.updateLocalPlaybackState(false, title)
-                if (inJam) {
+                if (friendsManager.jamState.value.isActive) {
                     friendsManager.broadcastJamPos(0, curPosMs)
                 }
             } else {
                 p.play()
                 isPlaying = true
                 friendsManager.updateLocalPlaybackState(true, title)
-                if (inJam) {
+                if (friendsManager.jamState.value.isActive) {
                     friendsManager.broadcastJamPos(1, curPosMs)
                 }
             }
@@ -1531,9 +860,10 @@ class MainActivity : ComponentActivity() {
 
     private fun startInAppSelfUpdate(versionStr: String) {
         val cleanVer = versionStr.trim().removePrefix("v").removePrefix("V")
+        val taggedReleaseUrl = "https://aurns.akcselim525.workers.dev/Aurns.apk"
         downloadManager.startApkUpdateDownload(
-            primaryUrl = APK_RELEASE_LATEST_URL,
-            fallbackUrl = APK_RELEASE_FALLBACK_URL,
+            primaryUrl = taggedReleaseUrl,
+            fallbackUrl = APK_RELEASE_LATEST_URL,
             versionStr = cleanVer,
             onApkReady = { apkFile ->
                 installDownloadedApk(apkFile, retryPermission = true)
@@ -1575,433 +905,192 @@ class MainActivity : ComponentActivity() {
     private fun seekTo(sec: Int, isRemoteSync: Boolean = false) {
         val safeSec = sec.coerceAtLeast(0)
         val targetMs = safeSec * 1000L
-        if (activeOnlineTrack != null) {
-            lastOnlinePositionMs = targetMs
-        }
-        isRecoveringOnlineStream = false
         mediaController?.seekTo(targetMs)
         currentPositionFlow.value = safeSec
-        val curJam = friendsManager.jamState.value
-        val hasActive = currentTrackIndex in tracks.indices || activeOnlineTrack != null
-        if (!isRemoteSync && hasActive && (curJam.isActive || curJam.isInviting)) {
+        if (!isRemoteSync && currentTrackIndex in tracks.indices && friendsManager.jamState.value.isActive) {
             friendsManager.broadcastJamPos(-1, targetMs)
         }
     }
 
-    private fun resolveActiveQueueTracks(): List<Track> {
-        val plId = activePlaylistId ?: return tracks
-        val pl = userPlaylists.firstOrNull { it.id == plId } ?: return tracks
-        val resolved = UserPlaylistStore.resolvePlaylistTracks(pl, tracks)
-        return resolved.ifEmpty { tracks }
-    }
-
     private fun playNext(fromAutoEnd: Boolean = false) {
-        val curJam = friendsManager.jamState.value
-        if (fromAutoEnd && curJam.isActive && !curJam.isHost) {
-            mediaController?.let { p ->
-                p.pause()
-                p.seekTo(0L)
-            }
-            isPlaying = false
-            currentPositionFlow.value = 0
+        if (tracks.isEmpty()) return
+        if (fromAutoEnd && repeatMode == 2 && currentTrackIndex in tracks.indices) {
+            playTrack(currentTrackIndex)
             return
         }
-        val onlineCur = activeOnlineTrack
-        if (onlineCur != null && currentTrackIndex !in tracks.indices && !UserPlaylistStore.isOnlineKey(onlineCur.path)) {
-            if (fromAutoEnd && repeatMode == 2) {
-                mediaController?.let { p -> p.seekTo(0L); p.play() }
-                isPlaying = true
-                return
-            }
-            val curIdx = onlineSearchQueue.indexOfFirst { it.videoId.equals(onlineCur.ytId, ignoreCase = true) }
-            val nextRes = onlineSearchQueue.getOrNull(curIdx + 1)
-            if (nextRes != null) {
-                streamYoutubeDirect(nextRes, onlineSearchQueue)
-                return
-            }
-            if (fromAutoEnd) {
-                isPlaying = false
-                return
-            }
-        }
-        val queue = resolveActiveQueueTracks()
-        if (queue.isEmpty()) return
-        if (fromAutoEnd && repeatMode == 2) {
-            if (currentTrackIndex in tracks.indices) {
-                playTrack(currentTrackIndex)
-                return
-            } else if (onlineCur != null && UserPlaylistStore.isOnlineKey(onlineCur.path)) {
-                mediaController?.let { p -> p.seekTo(0L); p.play() }
-                isPlaying = true
-                return
-            }
-        }
-        val curTrack = tracks.getOrNull(currentTrackIndex) ?: onlineCur
-        val queueIdx = if (curTrack != null) queue.indexOfFirst { it.id == curTrack.id } else -1
-        val nextQueueIdx = when {
-            isShuffle && queue.size > 1 -> {
-                var rnd = queue.indices.random()
-                if (rnd == queueIdx) rnd = (rnd + 1) % queue.size
+        val next = when {
+            isShuffle && tracks.size > 1 -> {
+                var rnd = tracks.indices.random()
+                if (rnd == currentTrackIndex) rnd = (rnd + 1) % tracks.size
                 rnd
             }
-            queueIdx + 1 < queue.size -> queueIdx + 1
+            currentTrackIndex + 1 < tracks.size -> currentTrackIndex + 1
             !fromAutoEnd || repeatMode == 1 -> 0
             else -> -1
         }
-        val nextTrack = queue.getOrNull(nextQueueIdx)
-        if (nextTrack != null && UserPlaylistStore.isOnlineKey(nextTrack.path)) {
-            streamOnlinePlaylistTrack(nextTrack)
-            return
-        }
-        val masterIdx = if (nextTrack != null) tracks.indexOfFirst { it.id == nextTrack.id } else -1
-        if (masterIdx in tracks.indices) {
-            playTrack(masterIdx)
+        if (next in tracks.indices) {
+            playTrack(next)
         } else {
             isPlaying = false
         }
     }
 
     private fun playPrev() {
-        val onlineCur = activeOnlineTrack
-        if (onlineCur != null && currentTrackIndex !in tracks.indices && !UserPlaylistStore.isOnlineKey(onlineCur.path)) {
-            val curIdx = onlineSearchQueue.indexOfFirst { it.videoId.equals(onlineCur.ytId, ignoreCase = true) }
-            val prevRes = onlineSearchQueue.getOrNull(curIdx - 1)
-            if (prevRes != null) {
-                streamYoutubeDirect(prevRes, onlineSearchQueue)
-                return
-            }
-        }
-        val queue = resolveActiveQueueTracks()
-        if (queue.isEmpty()) return
-        val curTrack = tracks.getOrNull(currentTrackIndex) ?: onlineCur
-        val queueIdx = if (curTrack != null) queue.indexOfFirst { it.id == curTrack.id } else -1
-        val prevQueueIdx = if (queueIdx <= 0) queue.size - 1 else queueIdx - 1
-        val prevTrack = queue.getOrNull(prevQueueIdx) ?: return
-        if (UserPlaylistStore.isOnlineKey(prevTrack.path)) {
-            streamOnlinePlaylistTrack(prevTrack)
-            return
-        }
-        val masterIdx = tracks.indexOfFirst { it.id == prevTrack.id }
-        if (masterIdx in tracks.indices) {
-            playTrack(masterIdx)
-        }
+        if (tracks.isEmpty()) return
+        val prev = if (currentTrackIndex - 1 < 0) tracks.size - 1 else currentTrackIndex - 1
+        playTrack(prev)
     }
 
     // ==================== AKILLI OYNATMA LİSTESİ İÇE / DIŞA AKTARMA (.m3u8) ====================
 
-    private fun exportSmartPlaylist(targetPlaylist: UserPlaylist? = null) {
-        val exportTracks = if (targetPlaylist != null) {
-            UserPlaylistStore.resolvePlaylistTracks(targetPlaylist, tracks)
-        } else {
-            tracks.toList()
+    private fun extractYtIdFromUrl(url: String): String? {
+        val afterV = url.substringAfter("v=", "").take(11)
+        if (afterV.length == 11 && afterV.all { it.isLetterOrDigit() || it == '_' || it == '-' }) {
+            return afterV
         }
-        val exportName = targetPlaylist?.name?.trim()?.ifEmpty { "Aurns Listem" } ?: "Aurns Listem"
-        if (exportTracks.isEmpty()) {
-            Toast.makeText(this, "Seçilen listede dışa aktarılacak parça yok!", Toast.LENGTH_SHORT).show()
+        val afterShort = url.substringAfter("youtu.be/", "").take(11)
+        if (afterShort.length == 11 && afterShort.all { it.isLetterOrDigit() || it == '_' || it == '-' }) {
+            return afterShort
+        }
+        return null
+    }
+
+    private fun exportSmartPlaylist() {
+        if (tracks.isEmpty()) {
+            Toast.makeText(this, "Dışa aktarılacak parça yok!", Toast.LENGTH_SHORT).show()
             return
         }
         try {
-            val m3uEntries = exportTracks.map { t ->
-                M3uTrackEntry(
-                    title = PlaylistHelpers.formatTrackFullTitle(t.title, t.artist),
-                    pathOrUri = t.path.ifBlank { t.uri.toString() },
-                    ytId = t.ytId ?: MusicScanner.extractYouTubeId(t.path)
-                )
+            val m3uContent = buildString {
+                append("#EXTM3U\n")
+                for (t in tracks) {
+                    val yt = t.ytId ?: MusicScanner.extractYouTubeId(t.path)
+                    if (!yt.isNullOrBlank() && yt.length == 11) {
+                        append("#EXTAURNS:YTID=").append(yt).append('\n')
+                    }
+                    val fullTitle = if (
+                        t.title.contains(" - ") ||
+                        t.artist.isBlank() ||
+                        t.artist == "Yerel Parça" ||
+                        t.artist == "İndirilen Parça"
+                    ) {
+                        t.title
+                    } else {
+                        "${t.artist} - ${t.title}"
+                    }
+                    append("#EXTINF:-1,").append(fullTitle).append('\n')
+                    append(t.path.ifBlank { t.uri.toString() }).append('\n')
+                }
             }
-            val m3uContent = PlaylistHelpers.buildM3u8Content(m3uEntries, playlistName = exportName)
 
-            val safeFileStem = exportName
-                .replace(Regex("[\\\\/:*?\"<>|\\r\\n]"), "")
-                .trim()
-                .ifEmpty { "Aurns_Listem" }
-            val outFileName = "$safeFileStem.m3u8"
-            val outFile = File(cacheDir, outFileName)
+            val outFile = File(cacheDir, "Aurns_Listem.m3u8")
             outFile.writeText(m3uContent, Charsets.UTF_8)
             val contentUri = FileProvider.getUriForFile(this, "$packageName.fileprovider", outFile)
 
             val shareIntent = Intent(Intent.ACTION_SEND).apply {
                 type = "audio/x-mpegurl"
                 putExtra(Intent.EXTRA_STREAM, contentUri)
-                putExtra(Intent.EXTRA_SUBJECT, "ΛURNS Çalma Listesi: $exportName (${exportTracks.size} Parça)")
-                clipData = ClipData.newRawUri(outFileName, contentUri)
+                putExtra(Intent.EXTRA_SUBJECT, "ΛURNS Akıllı Çalma Listesi (${tracks.size} Parça)")
+                clipData = ClipData.newRawUri("Aurns_Listem.m3u8", contentUri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            startActivity(Intent.createChooser(shareIntent, "\"$exportName\" Listesini Paylaş (.m3u8)"))
+            startActivity(Intent.createChooser(shareIntent, "Akıllı Çalma Listesini Paylaş (.m3u8)"))
         } catch (e: Exception) {
             Toast.makeText(this, "Liste dışa aktarılamadı: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
         }
     }
 
-    private fun resolveUriDisplayName(uri: Uri): String {
-        return try {
-            contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                if (c.moveToFirst()) c.getString(0)?.trim().orEmpty() else ""
-            }.orEmpty()
-        } catch (_: Exception) {
-            ""
-        }
-    }
-
     private fun importSmartPlaylist(uri: Uri) {
         lifecycleScope.launch {
-            val fallbackName = resolveUriDisplayName(uri)
-                .substringBeforeLast('.')
-                .trim()
-                .ifBlank { "Paylaşılan Liste" }
-
-            val rawText = withContext(Dispatchers.IO) {
+            val parsedResult = withContext(Dispatchers.IO) {
                 try {
-                    contentResolver.openInputStream(uri)
+                    val lines = contentResolver.openInputStream(uri)
                         ?.bufferedReader(Charsets.UTF_8)
-                        ?.use { it.readText() }
-                } catch (_: Exception) {
-                    null
-                }
-            }
-            if (rawText.isNullOrBlank()) {
-                Toast.makeText(this@MainActivity, "Çalma listesi okunamadı!", Toast.LENGTH_SHORT).show()
-                return@launch
-            }
+                        ?.use { it.readLines() } ?: return@withContext null
 
-            val trimmedRaw = rawText.removePrefix("\uFEFF").trim()
-            val fileExt = resolveUriDisplayName(uri).substringAfterLast('.', "").lowercase()
-            if (fileExt == "json" || trimmedRaw.startsWith("{") || trimmedRaw.startsWith("[")) {
-                val parsedJsonList = withContext(Dispatchers.IO) {
-                    PlaylistJsonImporter.parseJsonPlaylists(trimmedRaw, fallbackName)
-                }
-                if (parsedJsonList.isEmpty()) {
-                    Toast.makeText(this@MainActivity, "JSON çalma listesi boş veya okunamadı!", Toast.LENGTH_SHORT).show()
-                } else {
-                    pendingJsonImportChoices = parsedJsonList
-                }
-                return@launch
-            }
+                    var pendingTitle = ""
+                    var pendingYtId = ""
+                    var matchedLocalCount = 0
+                    val missing = ArrayList<Pair<String, String>>()
 
-            val parsed = withContext(Dispatchers.IO) {
-                try {
-                    val lines = trimmedRaw.lines()
-                    val existingInputs = tracks.map {
-                        TrackMatchInput(it.title, it.artist, it.ytId, it.path)
+                    for (rawLine in lines) {
+                        val s = rawLine.removePrefix("\uFEFF").trim()
+                        if (s.isEmpty()) continue
+
+                        if (s.startsWith("#")) {
+                            if (s.startsWith("#EXTAURNS:YTID=", ignoreCase = true)) {
+                                val idCandidate = s.substring(15).trim()
+                                if (idCandidate.length == 11) pendingYtId = idCandidate
+                            } else if (s.startsWith("#EXTINF:", ignoreCase = true)) {
+                                val comma = s.indexOf(',')
+                                if (comma >= 0 && comma + 1 < s.length) {
+                                    pendingTitle = s.substring(comma + 1).trim()
+                                }
+                            }
+                            continue
+                        }
+
+                        val isUrl = s.startsWith("http://", ignoreCase = true) || s.startsWith("https://", ignoreCase = true)
+                        if (pendingYtId.isEmpty()) {
+                            pendingYtId = (if (isUrl) extractYtIdFromUrl(s) else MusicScanner.extractYouTubeId(s)) ?: ""
+                        }
+                        if (pendingTitle.isEmpty() && !isUrl) {
+                            val fileName = s.substringAfterLast('/').substringAfterLast('\\')
+                            pendingTitle = MusicScanner.cleanDisplayTitle(fileName.substringBeforeLast('.'), fileName)
+                        }
+                        if (pendingTitle.isEmpty() && pendingYtId.isNotEmpty()) {
+                            pendingTitle = "YouTube Parçası ($pendingYtId)"
+                        }
+
+                        val existingIdx = MusicScanner.findBestTrackMatch(tracks, pendingTitle, pendingYtId)
+                        if (existingIdx >= 0) {
+                            matchedLocalCount++
+                        } else if (pendingTitle.isNotEmpty() || pendingYtId.isNotEmpty()) {
+                            val isDup = missing.any { (mTitle, mYt) ->
+                                (pendingYtId.isNotEmpty() && mYt.equals(pendingYtId, ignoreCase = true)) ||
+                                (pendingTitle.isNotEmpty() && mTitle.equals(pendingTitle, ignoreCase = true))
+                            }
+                            if (!isDup) {
+                                missing.add(Pair(pendingTitle, pendingYtId))
+                            }
+                        }
+
+                        pendingTitle = ""
+                        pendingYtId = ""
                     }
-                    PlaylistHelpers.parseM3u8Lines(lines, existingInputs)
+                    Pair(matchedLocalCount, missing)
                 } catch (_: Exception) {
                     null
                 }
             }
 
-            if (parsed == null) {
+            if (parsedResult == null) {
                 Toast.makeText(this@MainActivity, "Çalma listesi okunamadı!", Toast.LENGTH_SHORT).show()
                 return@launch
             }
 
-            val targetListName = parsed.playlistName
-                .ifBlank { fallbackName }
-                .ifBlank { "Paylaşılan Liste" }
-
-            val matchedKeys = parsed.matchedIndices.mapNotNull { idx ->
-                tracks.getOrNull(idx)?.let { UserPlaylistStore.trackKeyFor(it) }
-            }
-            val (createdLists, createdPl) = UserPlaylistStore.createPlaylist(userPlaylists, targetListName)
-            val newPlId = createdPl?.id
-            if (createdPl != null) {
-                val withLocalTracks = if (matchedKeys.isNotEmpty()) {
-                    UserPlaylistStore.addTracksToPlaylist(createdLists, createdPl.id, matchedKeys)
-                } else {
-                    createdLists
-                }
-                userPlaylists = withLocalTracks
-                activePlaylistId = createdPl.id
-                playerPrefs.edit().putString("active_playlist_id", createdPl.id).apply()
-                saveUserPlaylistsToDisk(withLocalTracks)
-            }
-
-            val matchedCount = parsed.matchedCount
-            val missingList = parsed.missingTracks.map { Pair(it.title, it.ytId) }
+            val (matchedCount, missingList) = parsedResult
             if (missingList.isEmpty()) {
                 Toast.makeText(
                     this@MainActivity,
-                    "✓ \"$targetListName\" oluşturuldu ($matchedCount parça hazır)!",
-                    Toast.LENGTH_LONG
+                    "✓ Listedeki $matchedCount parçanın tamamı kütüphanenizde hazır!",
+                    Toast.LENGTH_SHORT
                 ).show()
                 return@launch
             }
 
             Toast.makeText(
                 this@MainActivity,
-                "✓ \"$targetListName\" oluşturuldu • $matchedCount hazır, ${missingList.size} eksik parça indiriliyor...",
+                "⚡ $matchedCount parça hazır • Eksik ${missingList.size} parça otomatik indiriliyor...",
                 Toast.LENGTH_LONG
             ).show()
 
-            startBatchMissingDownloads(targetListName, newPlId, missingList)
-        }
-    }
-
-    private fun finalizeJsonPlaylistsImport(parsedList: List<ParsedJsonPlaylist>, downloadAll: Boolean) {
-        val candidates = tracks.map {
-            LocalLibraryCandidate(
-                trackKey = UserPlaylistStore.trackKeyFor(it),
-                matchInput = TrackMatchInput(it.title, it.artist, it.ytId, it.path)
-            )
-        }
-        val importedList = parsedList.map {
-            PlaylistJsonImporter.importParsedPlaylist(it, candidates, keepOnlineOnMissing = !downloadAll)
-        }
-        var curLists = userPlaylists
-        var lastCreatedId: String? = null
-        val allMissing = ArrayList<Pair<String, String>>()
-        var lastListName = "İçe Aktarılan Liste"
-
-        for (plData in importedList) {
-            lastListName = plData.name
-            val (updatedLists, created) = UserPlaylistStore.createPlaylist(curLists, plData.name)
-            curLists = updatedLists
-            if (created != null) {
-                lastCreatedId = created.id
-                if (plData.trackKeys.isNotEmpty()) {
-                    curLists = UserPlaylistStore.addTracksToPlaylist(curLists, created.id, plData.trackKeys)
-                }
-            }
-            if (downloadAll) {
-                plData.missingDownloads.forEach { miss ->
-                    allMissing.add(miss.title to miss.ytId)
-                }
-            }
-        }
-
-        userPlaylists = curLists
-        if (lastCreatedId != null) {
-            activePlaylistId = lastCreatedId
-            playerPrefs.edit().putString("active_playlist_id", lastCreatedId).apply()
-        }
-        saveUserPlaylistsToDisk(curLists)
-
-        if (!downloadAll || allMissing.isEmpty()) {
-            val msg = if (importedList.size == 1) {
-                val p = importedList.first()
-                "✓ \"${p.name}\" eklendi (${p.trackKeys.size} parça • indirmeden çalınabilir)"
-            } else {
-                "✓ ${importedList.size} çalma listesi eklendi!"
-            }
-            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-            return
-        }
-
-        Toast.makeText(
-            this,
-            "✓ \"$lastListName\" eklendi • ${allMissing.size} eksik parça indiriliyor...",
-            Toast.LENGTH_LONG
-        ).show()
-        startBatchMissingDownloads(lastListName, lastCreatedId, allMissing)
-    }
-
-    private fun downloadOnlineTrackItem(track: Track) {
-        val parsed = UserPlaylistStore.parseOnlineKey(track.path) ?: return
-        val directVid = parsed.first?.takeIf { it.length == 11 }
-        if (directVid != null) {
-            downloadManager.startDownload(directVid, track.title, track.artist)
-            return
-        }
-        lifecycleScope.launch {
-            val best = withContext(Dispatchers.IO) {
-                InnertubeResolver.search(parsed.second).firstOrNull()
-            }
-            if (best != null) {
-                downloadManager.startDownload(best.videoId, best.title, best.artist)
-            } else {
-                Toast.makeText(this@MainActivity, "Parça kaynağı bulunamadı: ${track.title}", Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
-
-    private fun downloadMultipleOnlineTrackItems(tracksToDownload: List<Track>) {
-        val akisItems = tracksToDownload.filter { UserPlaylistStore.isOnlineKey(it.path) }
-        if (akisItems.isEmpty()) return
-        val pairs = akisItems.mapNotNull { tr ->
-            val parsed = UserPlaylistStore.parseOnlineKey(tr.path) ?: return@mapNotNull null
-            (tr.title.ifBlank { parsed.second }) to (parsed.first ?: "")
-        }
-        if (pairs.isEmpty()) return
-        val plName = userPlaylists.firstOrNull { it.id == activePlaylistId }?.name ?: "Akış Parçaları"
-        Toast.makeText(this, "${pairs.size} parça indirme kuyruğuna alındı", Toast.LENGTH_SHORT).show()
-        startBatchMissingDownloads(plName, activePlaylistId, pairs)
-    }
-
-    private fun importSpotifyPlaylist(data: SpotifyPlaylistData, downloadAll: Boolean) {
-        val targetListName = data.name.trim().ifEmpty { "Spotify Listesi" }
-        val (createdLists, createdPl) = UserPlaylistStore.createPlaylist(userPlaylists, targetListName)
-        if (createdPl == null) return
-        val newPlId = createdPl.id
-
-        val initialKeys = ArrayList<String>(data.tracks.size)
-        val toDownload = ArrayList<Pair<String, String>>()
-        var matchedCount = 0
-
-        for (sp in data.tracks) {
-            val fullTitle = if (sp.artist.isNotBlank()) "${sp.artist} - ${sp.title}" else sp.title
-            val localIdx = MusicScanner.findBestTrackMatch(tracks, fullTitle, null)
-            if (localIdx in tracks.indices) {
-                matchedCount++
-                initialKeys.add(UserPlaylistStore.trackKeyFor(tracks[localIdx]))
-            } else if (!downloadAll) {
-                val spKey = UserPlaylistStore.formatOnlineSpKey(sp.artist, sp.title)
-                if (spKey.isNotEmpty()) initialKeys.add(spKey)
-            } else {
-                toDownload.add(fullTitle to "")
-            }
-        }
-
-        val finalLists = if (initialKeys.isNotEmpty()) {
-            UserPlaylistStore.addTracksToPlaylist(createdLists, newPlId, initialKeys)
-        } else {
-            createdLists
-        }
-        userPlaylists = finalLists
-        activePlaylistId = newPlId
-        playerPrefs.edit().putString("active_playlist_id", newPlId).apply()
-        saveUserPlaylistsToDisk(finalLists)
-
-        if (!downloadAll) {
-            // İlk 2 Spotify şarkısını arka planda ön-ısıt -> tıklandığında anında çalar!
-            data.tracks.take(2).forEach { sp ->
-                val q = if (sp.artist.isNotBlank()) "${sp.artist} - ${sp.title}" else sp.title
-                InnertubeResolver.prefetchSearchTitle(q)
-            }
-            Toast.makeText(
-                this,
-                "✓ \"$targetListName\" eklendi (${data.tracks.size} parça • indirmeden anında çalabilirsin)",
-                Toast.LENGTH_LONG
-            ).show()
-            return
-        }
-
-        if (toDownload.isEmpty()) {
-            Toast.makeText(
-                this,
-                "✓ \"$targetListName\" oluşturuldu ($matchedCount parça zaten cihazında hazır)",
-                Toast.LENGTH_LONG
-            ).show()
-            return
-        }
-
-        Toast.makeText(
-            this,
-            "✓ \"$targetListName\" oluşturuldu • $matchedCount hazır, ${toDownload.size} parça indiriliyor...",
-            Toast.LENGTH_LONG
-        ).show()
-        startBatchMissingDownloads(targetListName, newPlId, toDownload)
-    }
-
-    private fun startBatchMissingDownloads(
-        targetListName: String,
-        newPlId: String?,
-        missingList: List<Pair<String, String>>
-    ) {
-        playlistImportJob?.cancel()
-        playlistImportJob = lifecycleScope.launch {
+            playlistImportJob?.cancel()
+            playlistImportJob = lifecycleScope.launch {
                 var downloadedOk = 0
                 missingList.forEachIndexed { idx, (mTitle, mYtId) ->
                     if (!isActive) return@launch
-                    val headline = "\"$targetListName\" YÜKLENİYOR • ${idx + 1} / ${missingList.size} Parça"
+                    val headline = "PAYLAŞILAN LİSTE YÜKLENİYOR • ${idx + 1} / ${missingList.size} Parça"
                     downloadManager.showBannerMessage(headline, mTitle, 0, isRunning = true)
 
                     var targetVid = if (mYtId.length == 11) mYtId else ""
@@ -2019,12 +1108,6 @@ class MainActivity : ComponentActivity() {
                     }
 
                     if (targetVid.isNotEmpty()) {
-                        if (idx + 1 < missingList.size) {
-                            val nextVid = missingList[idx + 1].second
-                            if (nextVid.length == 11) {
-                                InnertubeResolver.prefetchAudioStream(nextVid)
-                            }
-                        }
                         val ok = downloadManager.downloadTrackSync(
                             videoId = targetVid,
                             title = dlTitle,
@@ -2033,39 +1116,23 @@ class MainActivity : ComponentActivity() {
                         )
                         if (ok) {
                             downloadedOk++
-                            delay(220)
-                            val snapPaths = tracks.mapNotNull { it.path.takeIf { p -> p.isNotBlank() } }
+                            delay(150)
                             val refreshed = withContext(Dispatchers.IO) {
-                                val scanned = MusicScanner.scanLocalTracks(this@MainActivity, customFolderUri)
+                                MusicScanner.scanLocalTracks(this@MainActivity, customFolderUri)
                                     .filterNot { it.id in hiddenTrackIds }
-                                mergeTracksPreservingOrder(scanned, snapPaths)
                             }
                             applyUpdatedTrackList(refreshed)
-                            savePlaylistPersistence()
-
-                            if (newPlId != null) {
-                                val foundIdx = MusicScanner.findExactLocalTrackForYoutube(refreshed, dlTitle, targetVid)
-                                val addedTrack = refreshed.getOrNull(foundIdx)
-                                if (addedTrack != null) {
-                                    val updatedLists = UserPlaylistStore.addTracksToPlaylist(
-                                        userPlaylists,
-                                        newPlId,
-                                        listOf(UserPlaylistStore.trackKeyFor(addedTrack))
-                                    )
-                                    userPlaylists = updatedLists
-                                    saveUserPlaylistsToDisk(updatedLists)
-                                }
-                            }
                         }
                     }
                 }
                 downloadManager.showBannerMessage(
-                    "✓ \"$targetListName\" HAZIR",
-                    "$downloadedOk eksik parça indirilip yeni listeye eklendi",
+                    "✓ PAYLAŞILAN LİSTE TAMAMLANDI",
+                    "$downloadedOk yeni parça kütüphaneye eklendi",
                     100,
                     isRunning = false,
                     isDone = true
                 )
+            }
         }
     }
 
@@ -2097,9 +1164,7 @@ class MainActivity : ComponentActivity() {
             if (track.uri.scheme == "file" && track.path.isNotBlank()) {
                 val f = File(track.path)
                 if (!f.exists() || f.delete()) {
-                    removeTrackEverywhereFromUserPlaylists(track)
                     removeTrackEntryById(track.id)
-                    savePlaylistPersistence()
                     Toast.makeText(this, "✓ Parça cihazdan silindi", Toast.LENGTH_SHORT).show()
                     return
                 }
@@ -2107,9 +1172,7 @@ class MainActivity : ComponentActivity() {
 
             if (DocumentsContract.isDocumentUri(this, track.uri)) {
                 if (DocumentsContract.deleteDocument(contentResolver, track.uri)) {
-                    removeTrackEverywhereFromUserPlaylists(track)
                     removeTrackEntryById(track.id)
-                    savePlaylistPersistence()
                     Toast.makeText(this, "✓ Parça cihazdan silindi", Toast.LENGTH_SHORT).show()
                     return
                 }
@@ -2122,9 +1185,7 @@ class MainActivity : ComponentActivity() {
             } else false
 
             if (deletedRows > 0 || fallbackDeleted) {
-                removeTrackEverywhereFromUserPlaylists(track)
                 removeTrackEntryById(track.id)
-                savePlaylistPersistence()
                 Toast.makeText(this, "✓ Parça cihazdan silindi", Toast.LENGTH_SHORT).show()
             } else {
                 Toast.makeText(this, "Dosya silinemedi veya bulunamadı.", Toast.LENGTH_SHORT).show()
@@ -2147,30 +1208,14 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         friendsManager.requestAllStatuses()
-        val curJam = friendsManager.jamState.value
-        if ((curJam.isActive || curJam.isInviting) && jamAutoDlJob?.isActive != true) {
+        if (friendsManager.jamState.value.isActive && jamAutoDlJob?.isActive != true) {
             friendsManager.requestJamPartnerState()
         }
     }
 
-    override fun onStop() {
-        val snap = tracks.map { TrackPersistSnapshot(it.id, it.path, it.title, it.artist) }
-        val hiddenSnap = hiddenTrackIds.toList()
-        if (snap.isNotEmpty() || hiddenSnap.isNotEmpty()) {
-            lifecycleScope.launch(Dispatchers.IO) {
-                withContext(NonCancellable) {
-                    writePlaylistPersistenceToDisk(snap, hiddenSnap)
-                }
-            }
-        }
-        super.onStop()
-    }
-
     override fun onDestroy() {
         progressHandler.removeCallbacks(progressRunnable)
-        streamResolveJob?.cancel()
         cancelJamAutoDownload()
-        cleanupJamSessionTempTracks()
         playlistImportJob?.cancel()
         friendsManager.onDestroy()
         controllerFuture?.let { MediaController.releaseFuture(it) }
@@ -2178,3 +1223,3200 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+// ==================== ANA EKRAN ====================
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MainScreen(
+    tracks: List<Track>,
+    currentTrackIndex: Int,
+    isPlaying: Boolean,
+    isShuffle: Boolean,
+    repeatMode: Int,
+    isMuted: Boolean,
+    hasCustomFolder: Boolean,
+    currentPositionFlow: MutableStateFlow<Int>,
+    durationFlow: MutableStateFlow<Int>,
+    downloadManager: AudioDownloadManager,
+    friendsManager: FriendsManager,
+    onPlayTrack: (Int) -> Unit,
+    onTogglePlay: () -> Unit,
+    onSeek: (Int) -> Unit,
+    onNext: () -> Unit,
+    onPrev: () -> Unit,
+    onToggleShuffle: () -> Unit,
+    onToggleRepeat: () -> Unit,
+    onToggleMute: () -> Unit,
+    onStartAppUpdate: (String) -> Unit,
+    onPickSpecificFolder: () -> Unit,
+    onScanAllDeviceMusic: () -> Unit,
+    onImportPlaylist: () -> Unit,
+    onExportPlaylist: () -> Unit,
+    onClearTracks: () -> Unit,
+    onShareSingleTrack: (Track) -> Unit,
+    onRemoveTrackFromList: (Track) -> Unit,
+    onDeleteTrackFromDevice: (Track) -> Unit,
+    onMoveTrack: (Int, Int) -> Unit
+) {
+    val context = LocalContext.current
+    var isDrawerOpen by remember { mutableStateOf(false) }
+    var isDownloadSheetOpen by remember { mutableStateOf(false) }
+    var isFriendsPanelOpen by remember { mutableStateOf(false) }
+    var openedFriendsFromDrawer by remember { mutableStateOf(false) }
+    var isUpdateDialogOpen by remember { mutableStateOf(false) }
+    var startupUpdateInfo by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var isFolderDialogOpen by remember { mutableStateOf(false) }
+    var contextMenuTrack by remember { mutableStateOf<Track?>(null) }
+    var confirmDeleteTrack by remember { mutableStateOf<Track?>(null) }
+    var isMultiSelectMode by remember { mutableStateOf(false) }
+    var selectedTrackIds by remember { mutableStateOf(setOf<Long>()) }
+    var confirmDeleteMultipleTracks by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+
+    var draggingTrackId by remember { mutableStateOf<Long?>(null) }
+    var dragOffsetY by remember { mutableStateOf(0f) }
+    val itemHeightPx = with(androidx.compose.ui.platform.LocalDensity.current) { 56.dp.toPx() }
+
+    val dlProgress by downloadManager.currentProgress.collectAsState()
+    val jamState by friendsManager.jamState.collectAsState()
+    val pendingRequests by friendsManager.pendingRequests.collectAsState()
+
+    // Açılışta Sessiz Otomatik Güncelleme Denetimi (Windows WM_CREATE -> Updater_CheckAsync(hWnd, FALSE) ile Birebir)
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            try {
+                val client = OkHttpClient.Builder()
+                    .connectTimeout(5, TimeUnit.SECONDS)
+                    .readTimeout(5, TimeUnit.SECONDS)
+                    .build()
+                val req = Request.Builder()
+                    .url("$VERSION_CHECK_URL?t=${System.currentTimeMillis()}")
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val lines = (resp.body?.string() ?: "")
+                            .lines()
+                            .map { it.removePrefix("\uFEFF").trim() }
+                            .filter { it.isNotEmpty() }
+                        if (lines.isNotEmpty()) {
+                            val ver = lines[0]
+                            if (compareSemVer(ver, APP_VERSION) > 0) {
+                                val changelogLines = lines.drop(1).filterNot {
+                                    it.startsWith("http://", ignoreCase = true) ||
+                                    it.startsWith("https://", ignoreCase = true)
+                                }
+                                startupUpdateInfo = ver to changelogLines.joinToString("\n")
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+    }
+
+    val closeFriendsPanel: () -> Unit = {
+        isFriendsPanelOpen = false
+        if (openedFriendsFromDrawer) {
+            openedFriendsFromDrawer = false
+            isDrawerOpen = true
+        }
+    }
+
+    BackHandler(enabled = isFriendsPanelOpen || isDrawerOpen || isMultiSelectMode) {
+        if (isMultiSelectMode) {
+            isMultiSelectMode = false
+            selectedTrackIds = emptySet()
+        }
+        else if (isFriendsPanelOpen) closeFriendsPanel()
+        else if (isDrawerOpen) isDrawerOpen = false
+    }
+
+    // Türkçe karakter duyarsız hızlı arama (Windows src/playlist.c Playlist_MatchesQuery ile birebir)
+    val filteredTracks = remember(tracks.size, tracks.hashCode(), searchQuery) {
+        if (searchQuery.isBlank()) {
+            tracks
+        } else {
+            val normQ = MusicScanner.normalizeForMatch(searchQuery)
+            tracks.filter { t ->
+                t.title.contains(searchQuery, ignoreCase = true) ||
+                t.artist.contains(searchQuery, ignoreCase = true) ||
+                (normQ.isNotEmpty() && (
+                    MusicScanner.normalizeForMatch(t.title).contains(normQ) ||
+                    MusicScanner.normalizeForMatch(t.artist).contains(normQ)
+                ))
+            }
+        }
+    }
+
+    val currentPlayingTrackId = remember(tracks.size, currentTrackIndex) {
+        if (currentTrackIndex in tracks.indices) tracks[currentTrackIndex].id else -1L
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .then(
+                if (jamState.isActive) {
+                    Modifier.background(Brush.verticalGradient(listOf(Color(0xFF140A18), BgObsidian)))
+                } else {
+                    Modifier.background(BgObsidian)
+                }
+            )
+    ) {
+
+        Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
+
+            // 1. ÜST ÇUBUK (HEADER - Windows ΛURNS ile %100 Birebir, Sıkışmayan Kompakt Düzen)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .background(BgSurface)
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = { isDrawerOpen = true },
+                    modifier = Modifier.size(38.dp)
+                ) {
+                    Box {
+                        Icon(Icons.Default.Menu, contentDescription = "Menü", tint = TextWhite)
+                        if (pendingRequests.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(AccentOrange)
+                                    .align(Alignment.TopEnd)
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(4.dp))
+
+                Image(
+                    painter = painterResource(id = R.drawable.app_logo),
+                    contentDescription = "ΛURNS Logo",
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                )
+
+                Spacer(modifier = Modifier.width(6.dp))
+
+                Text(
+                    text = "ΛURNS",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = TextWhite,
+                    letterSpacing = 1.2.sp,
+                    maxLines = 1
+                )
+
+                Spacer(modifier = Modifier.weight(1f))
+
+                // [Arkadaşlar / Jam (X)] Butonu
+                val roomActiveOrInviting = jamState.isActive || jamState.isInviting
+                Surface(
+                    onClick = {
+                        openedFriendsFromDrawer = false
+                        isFriendsPanelOpen = true
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    color = BgCard,
+                    border = BorderStroke(1.dp, if (roomActiveOrInviting) AccentPink else BorderDark),
+                    modifier = Modifier.padding(end = 6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box {
+                            Icon(
+                                Icons.Default.Groups,
+                                contentDescription = null,
+                                tint = if (roomActiveOrInviting) AccentPink else AccentOrange,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            if (pendingRequests.isNotEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(AccentPink)
+                                        .align(Alignment.TopEnd)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = when {
+                                jamState.isActive -> "Jam (${jamState.totalParticipantCount})"
+                                jamState.isInviting -> "Davet..."
+                                else -> "Arkadaşlar"
+                            },
+                            color = TextWhite,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                // [+ İndir] Butonu
+                Surface(
+                    onClick = { isDownloadSheetOpen = true },
+                    shape = RoundedCornerShape(14.dp),
+                    color = BgCard,
+                    border = BorderStroke(1.dp, Brush.horizontalGradient(listOf(AccentOrange, AccentPink)))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Default.Add,
+                            contentDescription = null,
+                            tint = AccentOrange,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Text(
+                            text = "İndir",
+                            color = TextWhite,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(color = BorderDark, thickness = 0.5.dp)
+
+            // ARAMA KUTUSU
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("Şarkı veya sanatçı ara...", color = TextMuted, fontSize = 13.sp) },
+                singleLine = true,
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = TextMuted) },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(Icons.Default.Close, contentDescription = "Temizle", tint = TextMuted)
+                        }
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                shape = RoundedCornerShape(16.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = BgInput,
+                    unfocusedContainerColor = BgInput,
+                    focusedBorderColor = AccentOrange,
+                    unfocusedBorderColor = BorderDark,
+                    focusedTextColor = TextWhite,
+                    unfocusedTextColor = TextWhite
+                )
+            )
+
+            // EVRENSEL CANLI İNDİRME ÇUBUĞU (Tekil, Jam Ortak Parça, Liste Kuyruğu ve ΛURNS Güncelleme)
+            AnimatedVisibility(visible = dlProgress.isRunning || dlProgress.isDone || dlProgress.error != null) {
+                DownloadProgressBanner(dlProgress = dlProgress, onCancel = { downloadManager.cancelActiveDownload() })
+            }
+
+            // GELEN JAM DAVETİ BİLDİRİMİ (Windows src/main.c:2933-2965 ile %100 Birebir)
+            AnimatedVisibility(visible = jamState.hasIncomingInvite) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xFF1A0E20),
+                    border = BorderStroke(1.dp, AccentPink),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(Brush.linearGradient(listOf(AccentOrange, AccentPink))),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.Headphones, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${jamState.inviterName} seni Canlı Jam'e davet etti!",
+                                color = TextWhite,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Odadaki herkesle aynı saniyede canlı dinle",
+                                color = TextDim,
+                                fontSize = 11.sp
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(Brush.horizontalGradient(listOf(AccentOrange, AccentPink)))
+                                .clickable { friendsManager.acceptJamInvite() }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Katıl",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Surface(
+                            onClick = { friendsManager.rejectJamInvite() },
+                            shape = RoundedCornerShape(9.dp),
+                            color = Color(0xFF28162C),
+                            border = BorderStroke(0.5.dp, BorderDark)
+                        ) {
+                            Text(
+                                text = "✕",
+                                color = TextDim,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // AKTİF VEYA KURULMAKTA OLAN ÇOK KİŞİLİ JAM ODASI BİLGİ BANDI
+            AnimatedVisibility(visible = jamState.isActive || jamState.isInviting) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xFF1E1428),
+                    border = BorderStroke(1.dp, Brush.horizontalGradient(listOf(AccentOrange, AccentPink))),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(if (jamState.isActive) AccentPink else AccentOrange)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable {
+                                    openedFriendsFromDrawer = false
+                                    isFriendsPanelOpen = true
+                                }
+                        ) {
+                            Text(
+                                text = jamState.formatHeadline(),
+                                color = TextWhite,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val subText = when {
+                                jamState.isDownloadingTrack -> jamState.syncStatus
+                                jamState.currentTrackTitle.isNotBlank() -> "${jamState.syncStatus} • ${jamState.currentTrackTitle}"
+                                else -> jamState.syncStatus
+                            }
+                            Text(
+                                text = subText,
+                                color = AccentOrange,
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Surface(
+                            onClick = { friendsManager.leaveJamRoom() },
+                            shape = RoundedCornerShape(8.dp),
+                            color = Color(0xFF33151E),
+                            border = BorderStroke(0.5.dp, Color(0xFFFF3B30))
+                        ) {
+                            Text(
+                                text = if (jamState.isInviting && !jamState.isActive) "İptal" else "Ayrıl",
+                                color = Color(0xFFFF453A),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // ÇOKLU SEÇİM EYLEM ÇUBUĞU (Birden Fazla Seç Modu)
+            AnimatedVisibility(visible = isMultiSelectMode) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xFF1F1225),
+                    border = BorderStroke(1.dp, Brush.horizontalGradient(listOf(AccentOrange, AccentPink))),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${selectedTrackIds.size} / ${filteredTracks.size} Seçildi",
+                            color = TextWhite,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+
+                        // Tümünü Seç / Temizle
+                        Surface(
+                            onClick = {
+                                selectedTrackIds = if (selectedTrackIds.size == filteredTracks.size) {
+                                    emptySet()
+                                } else {
+                                    filteredTracks.map { it.id }.toSet()
+                                }
+                            },
+                            shape = RoundedCornerShape(8.dp),
+                            color = BgInput,
+                            border = BorderStroke(0.5.dp, BorderDark),
+                            modifier = Modifier.padding(end = 6.dp)
+                        ) {
+                            Text(
+                                text = if (selectedTrackIds.size == filteredTracks.size && filteredTracks.isNotEmpty()) "Temizle" else "Tümü",
+                                color = TextDim,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                            )
+                        }
+
+                        if (selectedTrackIds.isNotEmpty()) {
+                            // Listeden Kaldır
+                            IconButton(
+                                onClick = {
+                                    val toRemove = tracks.filter { it.id in selectedTrackIds }
+                                    toRemove.forEach { onRemoveTrackFromList(it) }
+                                    selectedTrackIds = emptySet()
+                                    isMultiSelectMode = false
+                                },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.PlaylistRemove,
+                                    contentDescription = "Listeden Kaldır",
+                                    tint = TextDim,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.width(4.dp))
+
+                            // Cihazdan Sil
+                            IconButton(
+                                onClick = { confirmDeleteMultipleTracks = true },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.DeleteForever,
+                                    contentDescription = "Cihazdan Sil",
+                                    tint = Color(0xFFFF453A),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.width(4.dp))
+                        }
+
+                        // Kapat (X)
+                        IconButton(
+                            onClick = {
+                                isMultiSelectMode = false
+                                selectedTrackIds = emptySet()
+                            },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = "Kapat",
+                                tint = TextWhite,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // SÜTUN BAŞLIĞI (# | PARÇA VE SANATÇI | X PARÇA — Windows src/main.c:2144-2160 ile Birebir)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(26.dp)
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "#",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = TextMuted,
+                    modifier = Modifier.width(26.dp)
+                )
+                Spacer(modifier = Modifier.width(18.dp))
+                Text(
+                    text = "PARÇA VE SANATÇI",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = TextMuted,
+                    letterSpacing = 0.6.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = "${filteredTracks.size} PARÇA",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = TextMuted,
+                    letterSpacing = 0.5.sp
+                )
+            }
+            HorizontalDivider(
+                color = BorderDark,
+                thickness = 0.5.dp,
+                modifier = Modifier.padding(horizontal = 12.dp)
+            )
+
+            // ŞARKI LİSTESİ VEYA BOŞ KİTAPLIK KARTI (Windows src/main.c:2166-2185 ile Birebir)
+            if (filteredTracks.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .padding(bottom = 112.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = BgSurface,
+                        border = BorderStroke(1.dp, BorderDark),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp)
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 26.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.MusicNote,
+                                contentDescription = null,
+                                tint = AccentOrange,
+                                modifier = Modifier.size(32.dp)
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = if (searchQuery.isNotBlank()) "Eşleşen şarkı bulunamadı" else "Müzik Kitaplığınız Hazır",
+                                color = TextWhite,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = if (searchQuery.isNotBlank()) {
+                                    "Farklı bir parça veya sanatçı adı yazmayı deneyin."
+                                } else {
+                                    "Sol üst menüden klasör seçebilir, çalma listesi içe aktarabilir veya + İndir ile şarkı ekleyebilirsiniz."
+                                },
+                                color = TextMuted,
+                                fontSize = 12.sp,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    contentPadding = PaddingValues(bottom = 132.dp, top = 4.dp)
+                ) {
+                    itemsIndexed(filteredTracks, key = { _, track -> track.id }) { index, track ->
+                        val isCurrent = (track.id == currentPlayingTrackId)
+                        val isDragging = (track.id == draggingTrackId)
+                        val isSelected = (track.id in selectedTrackIds)
+                        TrackRowItem(
+                            index = index,
+                            track = track,
+                            isCurrent = isCurrent,
+                            isPlaying = isPlaying,
+                            isDragging = isDragging,
+                            dragOffsetY = if (isDragging) dragOffsetY else 0f,
+                            isMultiSelectMode = isMultiSelectMode,
+                            isSelected = isSelected,
+                            onClick = {
+                                if (isMultiSelectMode) {
+                                    selectedTrackIds = if (isSelected) selectedTrackIds - track.id else selectedTrackIds + track.id
+                                } else {
+                                    val realIndex = tracks.indexOfFirst { it.id == track.id }
+                                    if (realIndex != -1) {
+                                        onPlayTrack(realIndex)
+                                    }
+                                }
+                            },
+                            onOpenMenu = {
+                                if (!isMultiSelectMode) {
+                                    contextMenuTrack = track
+                                }
+                            },
+                            onDragStart = {
+                                if (!isMultiSelectMode && searchQuery.isBlank()) {
+                                    draggingTrackId = track.id
+                                    dragOffsetY = 0f
+                                }
+                            },
+                            onDragDelta = { deltaY ->
+                                if (!isMultiSelectMode && searchQuery.isBlank()) {
+                                    dragOffsetY += deltaY
+                                    val curIdx = tracks.indexOfFirst { it.id == draggingTrackId }
+                                    if (curIdx != -1) {
+                                        if (dragOffsetY > itemHeightPx && curIdx < tracks.lastIndex) {
+                                            onMoveTrack(curIdx, curIdx + 1)
+                                            dragOffsetY -= itemHeightPx
+                                        } else if (dragOffsetY < -itemHeightPx && curIdx > 0) {
+                                            onMoveTrack(curIdx, curIdx - 1)
+                                            dragOffsetY += itemHeightPx
+                                        }
+                                    }
+                                }
+                            },
+                            onDragEnd = {
+                                draggingTrackId = null
+                                dragOffsetY = 0f
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        // ALT YÜZEN OYNATICI DOCK (Her Zaman Görünür — Windows src/main.c:2367-2523 ile %100 Birebir)
+        FloatingPlayerDock(
+            track = tracks.getOrNull(currentTrackIndex),
+            isPlaying = isPlaying,
+            isShuffle = isShuffle,
+            repeatMode = repeatMode,
+            isMuted = isMuted,
+            isJamActive = jamState.isActive,
+            currentPositionFlow = currentPositionFlow,
+            durationFlow = durationFlow,
+            onTogglePlay = onTogglePlay,
+            onNext = onNext,
+            onPrev = onPrev,
+            onToggleShuffle = onToggleShuffle,
+            onToggleRepeat = onToggleRepeat,
+            onToggleMute = onToggleMute,
+            onSeek = onSeek,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 10.dp, vertical = 8.dp)
+        )
+
+        // SOL ÇEKMECE MENÜ (DRAWER)
+        if (isDrawerOpen) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.65f))
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                        isDrawerOpen = false
+                    }
+            )
+        }
+
+        AnimatedVisibility(
+            visible = isDrawerOpen,
+            enter = slideInHorizontally(
+                initialOffsetX = { -it },
+                animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f)
+            ) + fadeIn(tween(180)),
+            exit = slideOutHorizontally(
+                targetOffsetX = { -it },
+                animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f)
+            ) + fadeOut(tween(180)),
+            modifier = Modifier.fillMaxHeight().width(284.dp)
+        ) {
+            DrawerContent(
+                trackCount = tracks.size,
+                pendingCount = pendingRequests.size,
+                hasCustomFolder = hasCustomFolder,
+                onOpenFolderDialog = { isDrawerOpen = false; isFolderDialogOpen = true },
+                onOpenDownload = { isDrawerOpen = false; isDownloadSheetOpen = true },
+                onOpenFriends = {
+                    isDrawerOpen = false
+                    openedFriendsFromDrawer = true
+                    isFriendsPanelOpen = true
+                },
+                onImportPlaylist = { isDrawerOpen = false; onImportPlaylist() },
+                onExportPlaylist = { isDrawerOpen = false; onExportPlaylist() },
+                onClearList = { isDrawerOpen = false; onClearTracks() },
+                onCheckUpdates = { isDrawerOpen = false; isUpdateDialogOpen = true },
+                onClose = { isDrawerOpen = false }
+            )
+        }
+
+        // ARKADAŞLAR VE SINIRSIZ KİŞİLİK JAM PANELİ
+        AnimatedVisibility(
+            visible = isFriendsPanelOpen,
+            enter = slideInHorizontally(
+                initialOffsetX = { it },
+                animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f)
+            ) + fadeIn(tween(180)),
+            exit = slideOutHorizontally(
+                targetOffsetX = { it },
+                animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f)
+            ) + fadeOut(tween(180)),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            FriendsPanelScreen(
+                friendsManager = friendsManager,
+                onClose = closeFriendsPanel
+            )
+        }
+
+        // YOUTUBE İNDİRME BOTTOM SHEET
+        if (isDownloadSheetOpen) {
+            YouTubeDownloadSheet(
+                onDismiss = { isDownloadSheetOpen = false },
+                onDownload = { res ->
+                    downloadManager.startDownload(res.videoId, res.title, res.artist)
+                    isDownloadSheetOpen = false
+                }
+            )
+        }
+
+        // MÜZİK KLASÖRÜ SEÇİM DİYALOĞU (Windows Klasör Seçimi Eşleniği)
+        if (isFolderDialogOpen) {
+            AlertDialog(
+                onDismissRequest = { isFolderDialogOpen = false },
+                containerColor = BgCard,
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.FolderOpen, contentDescription = null, tint = AccentOrange)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Müzik Klasörü Seç", color = TextWhite, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    }
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = if (hasCustomFolder) "Şu an özel seçilmiş bir klasörü dinliyorsunuz."
+                                   else "Şu an cihazdaki tüm müzik arşivini tarıyorsunuz.",
+                            color = TextDim,
+                            fontSize = 12.sp
+                        )
+                        Surface(
+                            onClick = {
+                                isFolderDialogOpen = false
+                                onPickSpecificFolder()
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            color = BgSurface,
+                            border = BorderStroke(1.dp, AccentOrange)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Default.FolderOpen, contentDescription = null, tint = AccentOrange)
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Belirli Klasör Seç", color = TextWhite, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                    Text("Yalnızca seçilen klasördeki parçaları yükler", color = TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                        Surface(
+                            onClick = {
+                                isFolderDialogOpen = false
+                                onScanAllDeviceMusic()
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            color = BgSurface,
+                            border = BorderStroke(1.dp, BorderDark)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Default.LibraryMusic, contentDescription = null, tint = AccentPink)
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Tüm Cihaz Müziklerini Tara", color = TextWhite, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                    Text("İndirilen ve yerel tüm müzikleri tarar", color = TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { isFolderDialogOpen = false }) {
+                        Text("Kapat", color = TextMuted)
+                    }
+                }
+            )
+        }
+
+        // PARÇA SAĞ TIK / UZUN BASMA MENÜSÜ (Windows Sağ Tık Menüsü ile %100 Birebir)
+        contextMenuTrack?.let { selectedTrack ->
+            val (dispSong, dispArtist) = remember(selectedTrack.id, selectedTrack.title, selectedTrack.artist) {
+                splitDisplaySongAndArtist(selectedTrack)
+            }
+            ModalBottomSheet(
+                onDismissRequest = { contextMenuTrack = null },
+                containerColor = BgSurface,
+                dragHandle = { BottomSheetDefaults.DragHandle(color = BorderDark) }
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = dispSong,
+                        color = TextWhite,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = dispArtist,
+                        color = AccentOrange,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    HorizontalDivider(color = BorderDark, thickness = 0.5.dp)
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    TrackContextActionRow(
+                        icon = Icons.Default.PlayArrow,
+                        label = "Şimdi Çal",
+                        tint = AccentOrange
+                    ) {
+                        val realIdx = tracks.indexOfFirst { it.id == selectedTrack.id }
+                        contextMenuTrack = null
+                        if (realIdx != -1) onPlayTrack(realIdx)
+                    }
+
+                    TrackContextActionRow(
+                        icon = Icons.Default.Checklist,
+                        label = "Birden Fazla Seç",
+                        tint = AccentPink
+                    ) {
+                        val tr = selectedTrack
+                        contextMenuTrack = null
+                        isMultiSelectMode = true
+                        selectedTrackIds = setOf(tr.id)
+                    }
+
+                    TrackContextActionRow(
+                        icon = Icons.Default.Share,
+                        label = "Parçayı Paylaş",
+                        tint = AccentOrange
+                    ) {
+                        val tr = selectedTrack
+                        contextMenuTrack = null
+                        onShareSingleTrack(tr)
+                    }
+
+                    TrackContextActionRow(
+                        icon = Icons.Default.PlaylistRemove,
+                        label = "Listeden Kaldır",
+                        tint = TextDim
+                    ) {
+                        val tr = selectedTrack
+                        contextMenuTrack = null
+                        onRemoveTrackFromList(tr)
+                    }
+
+                    TrackContextActionRow(
+                        icon = Icons.Default.DeleteForever,
+                        label = "Cihazdan Sil",
+                        tint = Color(0xFFFF453A)
+                    ) {
+                        val tr = selectedTrack
+                        contextMenuTrack = null
+                        confirmDeleteTrack = tr
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                }
+            }
+        }
+
+        // ÇOKLU CİHAZDAN SİLME ONAY DİYALOĞU
+        if (confirmDeleteMultipleTracks && selectedTrackIds.isNotEmpty()) {
+            val count = selectedTrackIds.size
+            AlertDialog(
+                onDismissRequest = { confirmDeleteMultipleTracks = false },
+                containerColor = BgCard,
+                title = { Text("Seçilen $count Parça Silinsin mi?", color = TextWhite, fontWeight = FontWeight.Bold) },
+                text = {
+                    Text(
+                        "Seçtiğiniz $count müzik parçası cihazınızdan kalıcı olarak silinecek.",
+                        color = TextDim,
+                        fontSize = 13.sp
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            val toDelete = tracks.filter { it.id in selectedTrackIds }
+                            toDelete.forEach { onDeleteTrackFromDevice(it) }
+                            selectedTrackIds = emptySet()
+                            confirmDeleteMultipleTracks = false
+                            isMultiSelectMode = false
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF3B30))
+                    ) {
+                        Text("Cihazdan Sil ($count)", color = TextWhite, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmDeleteMultipleTracks = false }) {
+                        Text("Vazgeç", color = TextDim)
+                    }
+                }
+            )
+        }
+
+        // CİHAZDAN SİLME ONAY DİYALOĞU
+        confirmDeleteTrack?.let { target ->
+            AlertDialog(
+                onDismissRequest = { confirmDeleteTrack = null },
+                containerColor = BgCard,
+                title = { Text("Cihazdan Silinsin mi?", color = TextWhite, fontWeight = FontWeight.Bold) },
+                text = {
+                    Text(
+                        "'${target.title}' parçası cihazınızdan kalıcı olarak silinecek.",
+                        color = TextDim,
+                        fontSize = 13.sp
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            val tr = target
+                            confirmDeleteTrack = null
+                            onDeleteTrackFromDevice(tr)
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF3B30))
+                    ) {
+                        Text("Sil", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmDeleteTrack = null }) {
+                        Text("Vazgeç", color = TextMuted)
+                    }
+                }
+            )
+        }
+
+        // AÇILIŞ OTOMATİK GÜNCELLEME BİLDİRİMİ (Windows WM_APP_UPDATE_CHECK_DONE ile Birebir)
+        startupUpdateInfo?.let { (newVer, changelog) ->
+            AlertDialog(
+                onDismissRequest = { startupUpdateInfo = null },
+                containerColor = BgCard,
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.SystemUpdate, contentDescription = null, tint = AccentOrange)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("ΛURNS Güncellemesi", color = TextWhite, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    }
+                },
+                text = {
+                    Column {
+                        Text(
+                            "Yeni bir ΛURNS sürümü mevcut!\n\nMevcut Sürüm: v$APP_VERSION\nYeni Sürüm: v$newVer",
+                            color = AccentOrange,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (changelog.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(changelog, color = TextDim, fontSize = 12.sp)
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            startupUpdateInfo = null
+                            onStartAppUpdate(newVer)
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentOrange)
+                    ) {
+                        Text("Şimdi Güncelle", color = Color.Black, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { startupUpdateInfo = null }) {
+                        Text("Daha Sonra", color = TextMuted)
+                    }
+                }
+            )
+        }
+
+        // CANLI GÜNCELLEMELERİ DENETLE DİYALOĞU (Windows src/updater.c ile Birebir)
+        if (isUpdateDialogOpen) {
+            LiveUpdateDialog(
+                onDismiss = { isUpdateDialogOpen = false },
+                onStartUpdate = { ver ->
+                    isUpdateDialogOpen = false
+                    onStartAppUpdate(ver)
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun TrackContextActionRow(
+    icon: ImageVector,
+    label: String,
+    tint: Color,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+        Spacer(modifier = Modifier.width(12.dp))
+        Text(
+            text = label,
+            color = if (tint == Color(0xFFFF453A)) tint else TextWhite,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium
+        )
+    }
+}
+
+private fun compareSemVer(remoteVer: String, localVer: String): Int {
+    val r = remoteVer.trim().removePrefix("v").split('.').map { it.toIntOrNull() ?: 0 }
+    val l = localVer.trim().removePrefix("v").split('.').map { it.toIntOrNull() ?: 0 }
+    for (i in 0..2) {
+        val rv = r.getOrElse(i) { 0 }
+        val lv = l.getOrElse(i) { 0 }
+        if (rv != lv) return rv - lv
+    }
+    return 0
+}
+
+@Composable
+fun LiveUpdateDialog(
+    onDismiss: () -> Unit,
+    onStartUpdate: (String) -> Unit
+) {
+    var checking by remember { mutableStateOf(true) }
+    var hasUpdate by remember { mutableStateOf(false) }
+    var remoteVersion by remember { mutableStateOf(APP_VERSION) }
+    var notes by remember { mutableStateOf("") }
+    var checkError by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            try {
+                val client = OkHttpClient.Builder()
+                    .connectTimeout(6, TimeUnit.SECONDS)
+                    .readTimeout(6, TimeUnit.SECONDS)
+                    .build()
+                val req = Request.Builder()
+                    .url("$VERSION_CHECK_URL?t=${System.currentTimeMillis()}")
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        checkError = true
+                    } else {
+                        val lines = (resp.body?.string() ?: "")
+                            .lines()
+                            .map { it.removePrefix("\uFEFF").trim() }
+                            .filter { it.isNotEmpty() }
+                        if (lines.isNotEmpty()) {
+                            val ver = lines[0]
+                            val changelogLines = lines.drop(1).filterNot {
+                                it.startsWith("http://", ignoreCase = true) ||
+                                it.startsWith("https://", ignoreCase = true)
+                            }
+                            remoteVersion = ver
+                            notes = changelogLines.joinToString("\n")
+                            hasUpdate = compareSemVer(ver, APP_VERSION) > 0
+                        } else {
+                            checkError = true
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                checkError = true
+            } finally {
+                checking = false
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = BgCard,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.SystemUpdate, contentDescription = null, tint = AccentOrange)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Güncellemeleri Denetle", color = TextWhite, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            }
+        },
+        text = {
+            if (checking) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 8.dp)) {
+                    CircularProgressIndicator(modifier = Modifier.size(22.dp), color = AccentOrange, strokeWidth = 2.dp)
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text("Sunucudan son sürüm kontrol ediliyor...", color = TextDim, fontSize = 13.sp)
+                }
+            } else if (checkError) {
+                Text(
+                    "Güncelleme sunucusuna şu an ulaşılamadı.\nMevcut sürümünüz: v$APP_VERSION",
+                    color = TextDim,
+                    fontSize = 13.sp
+                )
+            } else if (hasUpdate) {
+                Column {
+                    Text(
+                        "Yeni sürüm bulundu: v$remoteVersion (Mevcut: v$APP_VERSION)",
+                        color = AccentOrange,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (notes.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(notes, color = TextDim, fontSize = 12.sp)
+                    }
+                }
+            } else {
+                Column {
+                    Text(
+                        "✓ En güncel sürümü kullanıyorsunuz (v$APP_VERSION).",
+                        color = Color(0xFF34C759),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (notes.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(notes, color = TextDim, fontSize = 12.sp)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (!checking && hasUpdate) {
+                Button(
+                    onClick = { onStartUpdate(remoteVersion) },
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentOrange)
+                ) {
+                    Text("Şimdi Güncelle", color = Color.Black, fontWeight = FontWeight.Bold)
+                }
+            } else {
+                TextButton(onClick = onDismiss) {
+                    Text("Tamam", color = AccentOrange, fontWeight = FontWeight.Bold)
+                }
+            }
+        },
+        dismissButton = {
+            if (!checking && hasUpdate) {
+                TextButton(onClick = onDismiss) {
+                    Text("Daha Sonra", color = TextMuted)
+                }
+            }
+        }
+    )
+}
+
+// ==================== ARKADAŞLAR & SINIRSIZ KİŞİLİK JAM PANELİ ====================
+
+@Composable
+fun FriendsPanelScreen(
+    friendsManager: FriendsManager,
+    onClose: () -> Unit
+) {
+    val context = LocalContext.current
+    val myTag by friendsManager.myTag.collectAsState()
+    val myName by friendsManager.myName.collectAsState()
+    val friends by friendsManager.friends.collectAsState()
+    val pendingRequests by friendsManager.pendingRequests.collectAsState()
+    val jamState by friendsManager.jamState.collectAsState()
+    val isConnected by friendsManager.isConnected.collectAsState()
+
+    var selectedTab by remember { mutableIntStateOf(0) }
+    var isCopied by remember { mutableStateOf(false) }
+    var isEditingInline by remember { mutableStateOf(false) }
+    var newNameInput by remember { mutableStateOf("") }
+    var addTagInput by remember { mutableStateOf("") }
+    var confirmRemoveFriend by remember { mutableStateOf<FriendItem?>(null) }
+
+    LaunchedEffect(isCopied) {
+        if (isCopied) {
+            delay(2000)
+            isCopied = false
+        }
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = BgObsidian
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 14.dp, vertical = 8.dp)
+        ) {
+            // Üst Bar (Windows src/main.c:2678-2700 ile Birebir)
+            Row(
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    onClick = onClose,
+                    shape = RoundedCornerShape(8.dp),
+                    color = BgInput,
+                    border = BorderStroke(0.5.dp, BorderDark)
+                ) {
+                    Box(modifier = Modifier.size(32.dp), contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Geri",
+                            tint = TextWhite,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(10.dp))
+
+                Text(
+                    text = "Arkadaşlar & Jam",
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = TextWhite
+                )
+
+                Spacer(modifier = Modifier.weight(1f))
+
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(if (isConnected) Color(0xFF3CE678) else Color(0xFFFF4B4B))
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (isConnected) "Canlı" else "Bağlan..",
+                    color = if (isConnected) Color(0xFF3CE678) else Color(0xFFFF4B4B),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+
+                Spacer(modifier = Modifier.width(4.dp))
+
+                IconButton(onClick = { friendsManager.requestAllStatuses() }, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Default.Refresh, contentDescription = "Yenile", tint = TextDim, modifier = Modifier.size(17.dp))
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            // SENİN ETİKETİN KARTI (Satır İçi İsim Düzenleme — Windows src/main.c:2704-2739 ile %100 Birebir)
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = BgInput,
+                border = BorderStroke(1.dp, if (isEditingInline) AccentOrange else BorderDark),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                if (isEditingInline) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "ADINI DÜZENLE (#${myTag.substringAfter("#", "0000")} SABİT)",
+                                color = AccentOrange,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.5.sp
+                            )
+                            Text(
+                                text = "#${myTag.substringAfter("#", "0000")}",
+                                color = AccentPink,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = newNameInput,
+                                onValueChange = { newNameInput = it.replace("#", "").take(20) },
+                                singleLine = true,
+                                placeholder = { Text("Yeni kullanıcı adın...", color = TextMuted, fontSize = 12.sp) },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(8.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = TextWhite,
+                                    unfocusedTextColor = TextWhite,
+                                    focusedBorderColor = AccentOrange,
+                                    unfocusedBorderColor = BorderDark,
+                                    focusedContainerColor = BgObsidian,
+                                    unfocusedContainerColor = BgObsidian
+                                )
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Surface(
+                                onClick = {
+                                    if (newNameInput.isNotBlank()) {
+                                        friendsManager.updateMyName(newNameInput.trim())
+                                        isEditingInline = false
+                                    }
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                color = AccentOrange
+                            ) {
+                                Text(
+                                    text = "✓ Kaydet",
+                                    color = Color(0xFF050505),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Surface(
+                                onClick = { isEditingInline = false },
+                                shape = RoundedCornerShape(8.dp),
+                                color = Color(0xFF28282E),
+                                border = BorderStroke(0.5.dp, BorderDark)
+                            ) {
+                                Text(
+                                    text = "İptal",
+                                    color = TextDim,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp)
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF2A142E)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = (myName.firstOrNull() ?: myTag.firstOrNull() ?: 'U').uppercase(),
+                                color = AccentOrange,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .clip(CircleShape)
+                                    .background(AccentPink)
+                                    .align(Alignment.BottomEnd)
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.width(10.dp))
+
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = "SENİN ETİKETİN",
+                                    color = TextMuted,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = 0.8.sp
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Icon(
+                                    Icons.Default.Edit,
+                                    contentDescription = "Adı Düzenle",
+                                    tint = AccentOrange,
+                                    modifier = Modifier
+                                        .size(13.dp)
+                                        .clickable {
+                                            newNameInput = myName
+                                            isEditingInline = true
+                                        }
+                                )
+                            }
+                            Text(
+                                text = myTag,
+                                color = AccentOrange,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Surface(
+                                onClick = {
+                                    newNameInput = myName
+                                    isEditingInline = true
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                color = Color(0xFF222226),
+                                border = BorderStroke(0.5.dp, BorderDark)
+                            ) {
+                                Text(
+                                    text = "Düzenle",
+                                    color = AccentOrange,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                                )
+                            }
+
+                            Surface(
+                                onClick = {
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    clipboard.setPrimaryClip(ClipData.newPlainText("Aurns Tag", myTag))
+                                    isCopied = true
+                                    Toast.makeText(context, "Etiket kopyalandı!", Toast.LENGTH_SHORT).show()
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (isCopied) AccentOrange else Color(0xFF28282E),
+                                border = BorderStroke(0.5.dp, if (isCopied) AccentOrange else BorderDark)
+                            ) {
+                                Text(
+                                    text = if (isCopied) "✓ Kopyalandı" else "Kopyala",
+                                    color = if (isCopied) Color(0xFF050505) else TextWhite,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Gelen Canlı Jam Daveti Kartı (Arkadaşlar paneli açıkken de doğrudan görünür!)
+            if (jamState.hasIncomingInvite) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0xFF221328),
+                    border = BorderStroke(1.dp, Brush.horizontalGradient(listOf(AccentOrange, AccentPink))),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "🎧 CANLI JAM DAVETİ",
+                                color = AccentOrange,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.6.sp
+                            )
+                            Text(
+                                text = "${jamState.inviterName.ifBlank { jamState.inviterTag }} seni ortak dinlemeye çağırıyor!",
+                                color = TextWhite,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Brush.horizontalGradient(listOf(AccentOrange, AccentPink)))
+                                .clickable { friendsManager.acceptJamInvite() }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("Katıl", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Surface(
+                            onClick = { friendsManager.rejectJamInvite() },
+                            shape = RoundedCornerShape(8.dp),
+                            color = Color(0xFF28162C),
+                            border = BorderStroke(0.5.dp, BorderDark)
+                        ) {
+                            Text(
+                                text = "✕",
+                                color = TextDim,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Aktif Jam Odası Katılımcı Özeti Kartı
+            if (jamState.isActive || jamState.isInviting) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0xFF1E1428),
+                    border = BorderStroke(1.dp, AccentPink),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = jamState.formatHeadline(),
+                                color = TextWhite,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Çevrimiçi arkadaşlarına '+ Davet' ile sınırsız kişi ekleyebilirsin.",
+                                color = AccentOrange,
+                                fontSize = 10.sp
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Surface(
+                            onClick = { friendsManager.leaveJamRoom() },
+                            shape = RoundedCornerShape(8.dp),
+                            color = Color(0xFF33151E),
+                            border = BorderStroke(0.5.dp, Color(0xFFFF3B30))
+                        ) {
+                            Text(
+                                text = if (jamState.isInviting && !jamState.isActive) "İptal" else "Ayrıl",
+                                color = Color(0xFFFF453A),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Jam Odası Başlat Kartı (Oda henüz açılmamışsa doğrudan tek tıkla oda açma!)
+            if (!jamState.isActive && !jamState.isInviting) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Surface(
+                    onClick = {
+                        friendsManager.createJamRoom()
+                        Toast.makeText(context, "Jam odası açıldı!", Toast.LENGTH_SHORT).show()
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0xFF1E1428),
+                    border = BorderStroke(1.dp, Brush.horizontalGradient(listOf(AccentOrange, AccentPink))),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(Brush.horizontalGradient(listOf(AccentOrange, AccentPink))),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("🎧", fontSize = 16.sp)
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Jam Odası Başlat",
+                                color = TextWhite,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Oda aç, çevrimdışı/çevrimiçi arkadaşlarınla anlık senkron dinle",
+                                color = AccentOrange,
+                                fontSize = 10.sp
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = AccentOrange
+                        ) {
+                            Text(
+                                text = "+ Başlat",
+                                color = Color(0xFF050505),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // SEKMELER (Windows src/main.c:2742-2765 ile Birebir)
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = BgInput,
+                border = BorderStroke(0.5.dp, BorderDark),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(3.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    val tabs = listOf(
+                        "Liste (${friends.size})",
+                        if (pendingRequests.isNotEmpty()) "İstek (${pendingRequests.size})" else "İstekler",
+                        "+ Ekle"
+                    )
+                    tabs.forEachIndexed { index, label ->
+                        val isSelected = (selectedTab == index)
+                        Surface(
+                            onClick = { selectedTab = index },
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (isSelected) Color(0xFF231426) else Color.Transparent,
+                            border = if (isSelected) BorderStroke(1.dp, AccentPink) else null,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (isSelected) TextWhite else TextDim,
+                                fontSize = 12.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(vertical = 7.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            when (selectedTab) {
+                0 -> {
+                    if (friends.isEmpty()) {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().weight(1f),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(Icons.Default.PersonAdd, contentDescription = null, tint = TextMuted, modifier = Modifier.size(40.dp))
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text("Henüz arkadaş eklemediniz", color = TextDim, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text("'+ Ekle' sekmesinden arkadaşının etiketini girerek davet gönder.", color = TextMuted, fontSize = 11.sp, textAlign = TextAlign.Center)
+                            }
+                        }
+                    } else {
+                        val roomOpen = jamState.isActive || jamState.isInviting
+                        LazyColumn(modifier = Modifier.fillMaxSize()) {
+                            items(friends, key = { FriendsManager.extractTagId(it.tag).ifBlank { it.tag } }) { friend ->
+                                val inRoom = jamState.isFriendInRoom(friend.tag)
+                                val isInvitingOnly = jamState.isInviting && !jamState.isActive && inRoom
+                                FriendRowItem(
+                                    friend = friend,
+                                    isInJamRoom = inRoom,
+                                    isInvitingWaiting = isInvitingOnly,
+                                    isRoomOpen = roomOpen,
+                                    onInviteJam = {
+                                        if (isInvitingOnly && jamState.members.isEmpty()) {
+                                            friendsManager.leaveJamRoom()
+                                        } else if (!inRoom) {
+                                            friendsManager.requestAllStatuses()
+                                            friendsManager.inviteFriendToJam(friend.tag, friend.name)
+                                            Toast.makeText(
+                                                context,
+                                                "🎧 ${friend.name} Jam odasına davet edildi!",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    },
+                                    onRemove = { confirmRemoveFriend = friend }
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                            }
+                        }
+                    }
+                }
+
+                1 -> {
+                    if (pendingRequests.isEmpty()) {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().weight(1f),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("Bekleyen arkadaşlık isteği yok", color = TextMuted, fontSize = 13.sp)
+                        }
+                    } else {
+                        LazyColumn(modifier = Modifier.fillMaxSize()) {
+                            items(pendingRequests, key = { it.tag }) { req ->
+                                PendingRequestItem(
+                                    request = req,
+                                    onAccept = {
+                                        val wasLast = pendingRequests.size <= 1
+                                        friendsManager.acceptFriendRequest(req.tag)
+                                        if (wasLast) selectedTab = 0
+                                    },
+                                    onReject = { friendsManager.rejectFriendRequest(req.tag) }
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                            }
+                        }
+                    }
+                }
+
+                2 -> {
+                    val addScope = rememberCoroutineScope()
+                    var isCheckingUser by remember { mutableStateOf(false) }
+                    var checkStatusMessage by remember { mutableStateOf<String?>(null) }
+                    var isCheckError by remember { mutableStateOf(false) }
+
+                    Column(
+                        modifier = Modifier.fillMaxWidth().weight(1f)
+                    ) {
+                        Text(
+                            text = "Arkadaş Ekle",
+                            color = TextWhite,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Arkadaşının etiketini yaz (ör. Ahmet#4821 veya #4821)",
+                            color = TextMuted,
+                            fontSize = 12.sp
+                        )
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        OutlinedTextField(
+                            value = addTagInput,
+                            onValueChange = {
+                                addTagInput = it.take(30)
+                                checkStatusMessage = null
+                            },
+                            placeholder = { Text("KullanıcıAdı#1234 veya #1234", color = TextMuted) },
+                            singleLine = true,
+                            enabled = !isCheckingUser,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = TextWhite,
+                                unfocusedTextColor = TextWhite,
+                                focusedBorderColor = AccentOrange,
+                                unfocusedBorderColor = BorderDark,
+                                focusedContainerColor = BgInput,
+                                unfocusedContainerColor = BgInput
+                            )
+                        )
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        Button(
+                            onClick = {
+                                if (addTagInput.isBlank()) {
+                                    checkStatusMessage = "Lütfen bir kullanıcı etiketi girin!"
+                                    isCheckError = true
+                                    return@Button
+                                }
+                                addScope.launch {
+                                    isCheckingUser = true
+                                    checkStatusMessage = null
+                                    val res = friendsManager.checkUserAndSendRequest(addTagInput)
+                                    isCheckingUser = false
+                                    if (res.isSuccess) {
+                                        checkStatusMessage = "✓ İstek gönderildi!"
+                                        isCheckError = false
+                                        addTagInput = ""
+                                    } else {
+                                        checkStatusMessage = res.exceptionOrNull()?.message
+                                            ?: "Böyle bir kullanıcı bulunamadı!"
+                                        isCheckError = true
+                                    }
+                                }
+                            },
+                            enabled = !isCheckingUser,
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentOrange),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth().height(44.dp)
+                        ) {
+                            if (isCheckingUser) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    color = Color(0xFF050505),
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Kullanıcı Aranıyor...", color = Color(0xFF050505), fontWeight = FontWeight.Bold)
+                            } else {
+                                Text("İstek Gönder", color = Color(0xFF050505), fontWeight = FontWeight.Bold)
+                            }
+                        }
+
+                        if (checkStatusMessage != null) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isCheckError) Color(0x33FF3B30) else Color(0x3334C759),
+                                border = BorderStroke(1.dp, if (isCheckError) Color(0xFFFF3B30) else Color(0xFF34C759)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = if (isCheckError) Icons.Default.Close else Icons.Default.Check,
+                                        contentDescription = null,
+                                        tint = if (isCheckError) Color(0xFFFF453A) else Color(0xFF3CE678),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = checkStatusMessage ?: "",
+                                        color = if (isCheckError) Color(0xFFFF453A) else Color(0xFF3CE678),
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ARKADAŞI KALDIRMA ONAY DİYALOĞU (Windows src/main.c:4300-4309 ile Birebir)
+        confirmRemoveFriend?.let { target ->
+            AlertDialog(
+                onDismissRequest = { confirmRemoveFriend = null },
+                containerColor = BgCard,
+                title = { Text("Arkadaşı Kaldır", color = TextWhite, fontWeight = FontWeight.Bold) },
+                text = {
+                    Text(
+                        "${target.name} arkadaş listenden çıkarılsın mı?",
+                        color = TextDim,
+                        fontSize = 13.sp
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            val tag = target.tag
+                            confirmRemoveFriend = null
+                            friendsManager.removeFriend(tag)
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF3B30))
+                    ) {
+                        Text("Çıkar", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmRemoveFriend = null }) {
+                        Text("Vazgeç", color = TextMuted)
+                    }
+                }
+            )
+        }
+    }
+}
+
+@Composable
+fun FriendRowItem(
+    friend: FriendItem,
+    isInJamRoom: Boolean,
+    isInvitingWaiting: Boolean,
+    isRoomOpen: Boolean,
+    onInviteJam: () -> Unit,
+    onRemove: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = if (isInJamRoom) Color(0xFF221326) else BgInput,
+        border = BorderStroke(1.dp, if (isInJamRoom) AccentPink else BorderDark),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFF261C2C)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = (friend.name.firstOrNull() ?: 'U').uppercase(),
+                    color = AccentOrange,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Box(
+                    modifier = Modifier
+                        .size(9.dp)
+                        .clip(CircleShape)
+                        .background(if (friend.isOnline) Color(0xFF3CE678) else Color(0xFF5A5A64))
+                        .align(Alignment.BottomEnd)
+                )
+            }
+
+            Spacer(modifier = Modifier.width(10.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = friend.name,
+                    color = TextWhite,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = friend.tag,
+                    color = TextMuted,
+                    fontSize = 10.sp,
+                    maxLines = 1
+                )
+                val statusLabel = when {
+                    !friend.isOnline -> "Çevrimdışı"
+                    friend.isPlaying && friend.currentTrack.isNotBlank() -> "🎵 ${friend.currentTrack}"
+                    else -> "Çevrimiçi"
+                }
+                val statusColor = when {
+                    !friend.isOnline -> TextMuted
+                    friend.isPlaying -> AccentOrange
+                    else -> Color(0xFF3CE678)
+                }
+                Text(
+                    text = statusLabel,
+                    color = statusColor,
+                    fontSize = 11.sp,
+                    fontWeight = if (friend.isPlaying) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            // Jam Butonu Her Zaman Görünür ve Tıklanabilir (Windows src/main.c:2824-2833 ile %100 Birebir)
+            Surface(
+                onClick = onInviteJam,
+                shape = RoundedCornerShape(7.dp),
+                color = when {
+                    isInJamRoom -> Color(0xFF231028)
+                    friend.isOnline -> AccentOrange
+                    else -> Color(0xFF222226)
+                },
+                border = BorderStroke(
+                    1.dp,
+                    when {
+                        isInJamRoom -> AccentPink
+                        friend.isOnline -> AccentOrange
+                        else -> BorderDark
+                    }
+                ),
+                modifier = Modifier.padding(end = 4.dp)
+            ) {
+                Text(
+                    text = when {
+                        isInvitingWaiting -> "Bekliyor"
+                        isInJamRoom -> "Odada"
+                        isRoomOpen -> "+ Davet"
+                        else -> "Jam"
+                    },
+                    color = when {
+                        isInJamRoom -> AccentPink
+                        friend.isOnline -> Color(0xFF050505)
+                        else -> TextDim
+                    },
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                )
+            }
+
+            IconButton(onClick = onRemove, modifier = Modifier.size(28.dp)) {
+                Icon(Icons.Default.Close, contentDescription = "Arkadaşı Kaldır", tint = TextMuted, modifier = Modifier.size(15.dp))
+            }
+        }
+    }
+}
+
+@Composable
+fun PendingRequestItem(
+    request: FriendRequest,
+    onAccept: () -> Unit,
+    onReject: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = BgInput,
+        border = BorderStroke(1.dp, BorderDark),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(text = request.name, color = TextWhite, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                Text(text = request.tag, color = TextDim, fontSize = 11.sp)
+                Text(text = "Arkadaşlık isteği gönderdi", color = AccentPink, fontSize = 10.sp)
+            }
+
+            Surface(
+                onClick = onAccept,
+                shape = RoundedCornerShape(7.dp),
+                color = AccentOrange
+            ) {
+                Text(
+                    text = "Kabul",
+                    color = Color(0xFF050505),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                )
+            }
+            Spacer(modifier = Modifier.width(6.dp))
+            Surface(
+                onClick = onReject,
+                shape = RoundedCornerShape(7.dp),
+                color = Color(0xFF28282E),
+                border = BorderStroke(0.5.dp, BorderDark)
+            ) {
+                Text(
+                    text = "✕",
+                    color = TextDim,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                )
+            }
+        }
+    }
+}
+
+// ==================== ÇEKMECE MENÜ & OYNATICI BİLEŞENLERİ ====================
+
+// Görüntüleme Anında "Sanatçı - Şarkı" Ayırıcı (Windows Playlist_SplitArtistSong ile %100 Birebir)
+private fun splitDisplaySongAndArtist(track: Track): Pair<String, String> {
+    val full = track.title.trim()
+    val dash = full.indexOf(" - ")
+    if (dash in 1 until (full.length - 3)) {
+        val leftArtist = full.substring(0, dash).trim()
+        val rightSong = full.substring(dash + 3).trim()
+        if (rightSong.isNotEmpty()) {
+            val dispArtist = if (
+                track.artist.isNotBlank() &&
+                track.artist != "Yerel Parça" &&
+                track.artist != "İndirilen Parça"
+            ) {
+                track.artist
+            } else {
+                leftArtist
+            }
+            return rightSong to dispArtist
+        }
+    }
+    val fallbackArtist = track.artist.ifBlank { "Yerel Parça" }
+    return full to fallbackArtist
+}
+
+@Composable
+fun DrawerContent(
+    trackCount: Int,
+    pendingCount: Int,
+    hasCustomFolder: Boolean,
+    onOpenFolderDialog: () -> Unit,
+    onOpenDownload: () -> Unit,
+    onOpenFriends: () -> Unit,
+    onImportPlaylist: () -> Unit,
+    onExportPlaylist: () -> Unit,
+    onClearList: () -> Unit,
+    onCheckUpdates: () -> Unit,
+    onClose: () -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = BgSurface,
+        border = BorderStroke(1.dp, BorderDark)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 14.dp, vertical = 14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.app_logo),
+                    contentDescription = "ΛURNS Logo",
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Column {
+                    Text(
+                        text = "Λ U R N S",
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = TextWhite,
+                        letterSpacing = 2.5.sp
+                    )
+                    Text(
+                        text = if (hasCustomFolder) "$trackCount parça (Özel Klasör)" else "$trackCount parça",
+                        fontSize = 11.sp,
+                        color = AccentOrange
+                    )
+                }
+                Spacer(modifier = Modifier.weight(1f))
+                IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Default.Close, contentDescription = "Kapat", tint = TextMuted)
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+            HorizontalDivider(color = BorderDark, thickness = 0.5.dp)
+            Spacer(modifier = Modifier.height(10.dp))
+
+            DrawerMenuItem(
+                icon = Icons.Default.FolderOpen,
+                title = "Müzik Klasörü Seç",
+                subtitle = if (hasCustomFolder) "Özel klasör seçili • Değiştir" else "Yerel arşivi yükle",
+                onClick = onOpenFolderDialog
+            )
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            DrawerMenuItem(
+                icon = Icons.Default.CloudDownload,
+                title = "Müzik Ara ve İndir",
+                subtitle = "YouTube'dan şarkı ekle",
+                isSpecial = true,
+                onClick = onOpenDownload
+            )
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            DrawerMenuItem(
+                icon = Icons.Default.Groups,
+                title = "Arkadaşlar ve Jam",
+                subtitle = if (pendingCount > 0) "$pendingCount yeni arkadaşlık isteği!" else "Birlikte canlı dinle",
+                isSpecial = true,
+                badgeCount = pendingCount,
+                onClick = onOpenFriends
+            )
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            DrawerMenuItem(
+                icon = Icons.Default.FileUpload,
+                title = "Oynatma Listesini İçe Aktar",
+                subtitle = ".m3u8 aç ve eksikleri indir",
+                onClick = onImportPlaylist
+            )
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            DrawerMenuItem(
+                icon = Icons.Default.FileDownload,
+                title = "Oynatma Listesini Dışa Aktar",
+                subtitle = "Akıllı liste paylaş",
+                onClick = onExportPlaylist
+            )
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            DrawerMenuItem(
+                icon = Icons.Default.DeleteSweep,
+                title = "Listeyi Temizle",
+                subtitle = "Ekranı sıfırla",
+                onClick = onClearList
+            )
+
+            Spacer(modifier = Modifier.weight(1f))
+
+            HorizontalDivider(color = BorderDark, thickness = 0.5.dp)
+            Spacer(modifier = Modifier.height(8.dp))
+
+            DrawerMenuItem(
+                icon = Icons.Default.SystemUpdate,
+                title = "Güncellemeleri Denetle",
+                subtitle = "v$APP_VERSION sürümü",
+                onClick = onCheckUpdates
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Text(
+                text = "Yapımcı: Muhammed Selim Akçelik",
+                color = TextDim,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp),
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            )
+        }
+    }
+}
+
+@Composable
+fun DrawerMenuItem(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    isSpecial: Boolean = false,
+    badgeCount: Int = 0,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        color = if (isSpecial) Color(0xFF18121E) else BgInput,
+        border = if (isSpecial) BorderStroke(1.dp, Brush.horizontalGradient(listOf(AccentOrange, AccentPink)))
+                 else BorderStroke(0.5.dp, BorderDark),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (isSpecial) AccentPink.copy(alpha = 0.15f) else Color(0xFF222226)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    icon,
+                    contentDescription = null,
+                    tint = if (isSpecial) AccentOrange else TextWhite,
+                    modifier = Modifier.size(17.dp)
+                )
+            }
+
+            Spacer(modifier = Modifier.width(10.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    color = TextWhite,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = subtitle,
+                    color = if (badgeCount > 0) AccentOrange else TextMuted,
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (badgeCount > 0) {
+                Surface(
+                    shape = CircleShape,
+                    color = AccentPink
+                ) {
+                    Text(
+                        text = "$badgeCount",
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun TrackRowItem(
+    index: Int,
+    track: Track,
+    isCurrent: Boolean,
+    isPlaying: Boolean,
+    isDragging: Boolean = false,
+    dragOffsetY: Float = 0f,
+    isMultiSelectMode: Boolean = false,
+    isSelected: Boolean = false,
+    onClick: () -> Unit,
+    onOpenMenu: () -> Unit,
+    onDragStart: () -> Unit = {},
+    onDragDelta: (Float) -> Unit = {},
+    onDragEnd: () -> Unit = {}
+) {
+    val (songName, artistName) = remember(track.id, track.title, track.artist) {
+        splitDisplaySongAndArtist(track)
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 1.dp)
+            .height(54.dp)
+            .zIndex(if (isDragging) 10f else 1f)
+            .graphicsLayer {
+                translationY = if (isDragging) dragOffsetY else 0f
+                scaleX = if (isDragging) 1.025f else 1.0f
+                scaleY = if (isDragging) 1.025f else 1.0f
+                shadowElevation = if (isDragging) 16f else 0f
+            }
+            .clip(RoundedCornerShape(11.dp))
+            .then(
+                when {
+                    isDragging -> Modifier
+                        .background(Color(0xFF2E192D))
+                        .border(1.5.dp, Brush.horizontalGradient(listOf(AccentOrange, AccentPink)), RoundedCornerShape(11.dp))
+                    isMultiSelectMode && isSelected -> Modifier
+                        .background(Color(0xFF28132B))
+                        .border(1.2.dp, AccentPink, RoundedCornerShape(11.dp))
+                    isCurrent -> Modifier
+                        .background(Color(0xFF1A121C))
+                        .border(1.dp, AccentPink.copy(alpha = 0.42f), RoundedCornerShape(11.dp))
+                    else -> Modifier
+                }
+            )
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onOpenMenu
+            )
+            .padding(start = 8.dp, end = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (isMultiSelectMode) {
+            Box(
+                modifier = Modifier
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(if (isSelected) AccentPink else Color.Transparent)
+                    .border(1.2.dp, if (isSelected) AccentPink else BorderDark, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isSelected) {
+                    Icon(
+                        Icons.Default.Check,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(13.dp)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(6.dp))
+        } else {
+            Text(
+                text = "${index + 1}",
+                fontSize = 12.sp,
+                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                color = if (isCurrent) AccentOrange else TextMuted,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.width(26.dp)
+            )
+        }
+
+        Spacer(modifier = Modifier.width(4.dp))
+
+        Box(modifier = Modifier.size(16.dp), contentAlignment = Alignment.Center) {
+            AuraPulseDot(isCurrent = isCurrent, isPlaying = isPlaying)
+        }
+
+        Spacer(modifier = Modifier.width(8.dp))
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = songName,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (isCurrent) AccentOrange else TextWhite,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = artistName,
+                fontSize = 11.sp,
+                color = if (isCurrent) TextDim else TextMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        if (track.durationSec > 0) {
+            Text(
+                text = "%d:%02d".format(track.durationSec / 60, track.durationSec % 60),
+                fontSize = 11.sp,
+                color = TextMuted
+            )
+        }
+
+        if (!isMultiSelectMode) {
+            IconButton(onClick = onOpenMenu, modifier = Modifier.size(28.dp)) {
+                Icon(
+                    Icons.Default.MoreVert,
+                    contentDescription = "Parça Seçenekleri",
+                    tint = TextMuted,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+
+            // Basılı tutup akıcı sürükleme tutamacı (Drag Handle)
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .pointerInput(track.id) {
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = { onDragStart() },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                onDragDelta(dragAmount.y)
+                            },
+                            onDragEnd = { onDragEnd() },
+                            onDragCancel = { onDragEnd() }
+                        )
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Default.DragHandle,
+                    contentDescription = "Sırayı Değiştir",
+                    tint = if (isDragging) AccentOrange else TextMuted.copy(alpha = 0.5f),
+                    modifier = Modifier.size(17.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun AuraPulseDot(isCurrent: Boolean, isPlaying: Boolean) {
+    if (isCurrent && isPlaying) {
+        val infiniteTransition = rememberInfiniteTransition(label = "auraDot")
+        val phase by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 3f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(3200, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "auraColorPhase"
+        )
+        val pulse by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(750, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "auraPulse"
+        )
+
+        val liveColor = when {
+            phase < 1f -> lerp(AccentOrange, AccentPink, phase)
+            phase < 2f -> lerp(AccentPink, AccentPurple, phase - 1f)
+            else -> lerp(AccentPurple, AccentOrange, phase - 2f)
+        }
+
+        Box(contentAlignment = Alignment.Center) {
+            Box(
+                modifier = Modifier
+                    .size((11f + pulse * 4f).dp)
+                    .clip(CircleShape)
+                    .background(liveColor.copy(alpha = 0.28f + 0.18f * pulse))
+            )
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(liveColor)
+            )
+            Box(
+                modifier = Modifier
+                    .size(3.5.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.94f))
+            )
+        }
+    } else if (isCurrent) {
+        Box(contentAlignment = Alignment.Center) {
+            Box(
+                modifier = Modifier
+                    .size(11.dp)
+                    .clip(CircleShape)
+                    .background(AccentPink.copy(alpha = 0.26f))
+            )
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(AccentOrange)
+            )
+            Box(
+                modifier = Modifier
+                    .size(3.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.85f))
+            )
+        }
+    } else {
+        // Windows src/main.c:2299 ile birebir pasif satır aura noktası RGB(60, 60, 70)
+        Box(
+            modifier = Modifier
+                .size(5.dp)
+                .clip(CircleShape)
+                .background(Color(0xFF3C3C46))
+        )
+    }
+}
+
+@Composable
+fun FloatingPlayerDock(
+    track: Track?,
+    isPlaying: Boolean,
+    isShuffle: Boolean,
+    repeatMode: Int,
+    isMuted: Boolean,
+    isJamActive: Boolean,
+    currentPositionFlow: MutableStateFlow<Int>,
+    durationFlow: MutableStateFlow<Int>,
+    onTogglePlay: () -> Unit,
+    onNext: () -> Unit,
+    onPrev: () -> Unit,
+    onToggleShuffle: () -> Unit,
+    onToggleRepeat: () -> Unit,
+    onToggleMute: () -> Unit,
+    onSeek: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val (dispSong, dispArtist) = remember(track?.id, track?.title, track?.artist) {
+        if (track != null) splitDisplaySongAndArtist(track) else ("Hazır" to "Bir parçaya tıklayın")
+    }
+
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = BgSurface.copy(alpha = 0.97f),
+        border = BorderStroke(1.dp, if (isJamActive) AccentPink else BorderDark)
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(BgInput)
+                        .border(0.5.dp, BorderDark, RoundedCornerShape(10.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (track?.albumArtUri != null) {
+                        AsyncImage(
+                            model = ImageRequest.Builder(LocalContext.current)
+                                .data(track.albumArtUri)
+                                .crossfade(false)
+                                .size(100, 100)
+                                .build(),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Icon(
+                            Icons.Default.MusicNote,
+                            contentDescription = null,
+                            tint = if (track != null) AccentOrange else TextMuted,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(10.dp))
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = dispSong,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TextWhite,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = dispArtist,
+                        fontSize = 11.sp,
+                        color = if (track != null) TextDim else TextMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                // Karışık Çal + Aktif Turuncu Nokta (Windows src/main.c:2384-2390)
+                Box(modifier = Modifier.size(30.dp), contentAlignment = Alignment.Center) {
+                    IconButton(onClick = onToggleShuffle, modifier = Modifier.size(28.dp)) {
+                        Icon(
+                            Icons.Default.Shuffle,
+                            contentDescription = "Karışık",
+                            tint = if (isShuffle) AccentOrange else TextMuted,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    if (isShuffle) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .size(4.dp)
+                                .clip(CircleShape)
+                                .background(AccentOrange)
+                        )
+                    }
+                }
+
+                IconButton(onClick = onPrev, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Default.SkipPrevious, contentDescription = "Önceki", tint = TextWhite, modifier = Modifier.size(20.dp))
+                }
+
+                // Beyaz Daire Oynat/Duraklat Düğmesi (Windows src/main.c:2396-2407 ile %100 Birebir)
+                IconButton(
+                    onClick = onTogglePlay,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(TextWhite)
+                ) {
+                    Icon(
+                        if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = "Oynat/Duraklat",
+                        tint = Color(0xFF050505),
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+
+                IconButton(onClick = onNext, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Default.SkipNext, contentDescription = "Sonraki", tint = TextWhite, modifier = Modifier.size(20.dp))
+                }
+
+                // 3 Aşamalı Tekrar + Aktif Turuncu Nokta (Windows src/main.c:2408-2420)
+                Box(modifier = Modifier.size(30.dp), contentAlignment = Alignment.Center) {
+                    IconButton(onClick = onToggleRepeat, modifier = Modifier.size(28.dp)) {
+                        Icon(
+                            if (repeatMode == 2) Icons.Default.RepeatOne else Icons.Default.Repeat,
+                            contentDescription = "Tekrar",
+                            tint = if (repeatMode > 0) AccentOrange else TextMuted,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    if (repeatMode > 0) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .size(4.dp)
+                                .clip(CircleShape)
+                                .background(AccentOrange)
+                        )
+                    }
+                }
+
+                // Hoparlör / Sessize Al Düğmesi (Windows src/main.c:2464-2474 ile Birebir)
+                IconButton(onClick = onToggleMute, modifier = Modifier.size(28.dp)) {
+                    Icon(
+                        if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                        contentDescription = "Ses",
+                        tint = if (isMuted) AccentPink else TextDim,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            PlayerProgressSlider(
+                currentPositionFlow = currentPositionFlow,
+                durationFlow = durationFlow,
+                onSeek = onSeek
+            )
+        }
+    }
+}
+
+@Composable
+fun PlayerProgressSlider(
+    currentPositionFlow: MutableStateFlow<Int>,
+    durationFlow: MutableStateFlow<Int>,
+    onSeek: (Int) -> Unit
+) {
+    val currentPos by currentPositionFlow.collectAsState()
+    val duration by durationFlow.collectAsState()
+    var isDragging by remember { mutableStateOf(false) }
+    var dragFraction by remember { mutableFloatStateOf(0f) }
+    var barWidthPx by remember { mutableFloatStateOf(1f) }
+
+    val activeFraction = if (isDragging) {
+        dragFraction
+    } else if (duration > 0) {
+        (currentPos.toFloat() / duration).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val displayedSec = if (isDragging && duration > 0) {
+        (dragFraction * duration).toInt()
+    } else {
+        currentPos
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "%d:%02d".format(displayedSec / 60, displayedSec % 60),
+            fontSize = 10.sp,
+            color = if (isDragging) AccentOrange else TextMuted,
+            textAlign = TextAlign.End,
+            modifier = Modifier.width(34.dp)
+        )
+
+        Spacer(modifier = Modifier.width(8.dp))
+
+        // 3 Renkli Sunset-Neon İlerleme Çubuğu (Turuncu -> Pembe -> Mor — Windows src/main.c:2444-2459 ile %100 Birebir)
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(20.dp)
+                .onSizeChanged { sz -> barWidthPx = sz.width.coerceAtLeast(1).toFloat() }
+                .pointerInput(duration) {
+                    detectTapGestures { offset ->
+                        if (duration > 0) {
+                            val frac = (offset.x / barWidthPx).coerceIn(0f, 1f)
+                            onSeek((frac * duration).toInt())
+                        }
+                    }
+                }
+                .pointerInput(duration) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { offset ->
+                            if (duration > 0) {
+                                isDragging = true
+                                dragFraction = (offset.x / barWidthPx).coerceIn(0f, 1f)
+                            }
+                        },
+                        onHorizontalDrag = { change, _ ->
+                            if (duration > 0) {
+                                change.consume()
+                                dragFraction = (change.position.x / barWidthPx).coerceIn(0f, 1f)
+                            }
+                        },
+                        onDragEnd = {
+                            if (isDragging && duration > 0) {
+                                onSeek((dragFraction * duration).toInt())
+                            }
+                            isDragging = false
+                        },
+                        onDragCancel = {
+                            isDragging = false
+                        }
+                    )
+                },
+            contentAlignment = Alignment.CenterStart
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(if (isDragging) 6.dp else 4.dp)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(Color(0xFF202024))
+            ) {
+                if (activeFraction > 0f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(activeFraction)
+                            .fillMaxHeight()
+                            .background(Brush.horizontalGradient(listOf(AccentOrange, AccentPink, AccentPurple)))
+                    )
+                }
+            }
+
+            if (duration > 0) {
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    val thumbSize = if (isDragging) 12.dp else 9.dp
+                    val maxOffset = (maxWidth - thumbSize).coerceAtLeast(0.dp)
+                    Box(
+                        modifier = Modifier
+                            .offset(x = maxOffset * activeFraction)
+                            .size(thumbSize)
+                            .clip(CircleShape)
+                            .background(if (isDragging) AccentOrange else TextWhite)
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.width(8.dp))
+
+        Text(
+            text = "%d:%02d".format(duration / 60, duration % 60),
+            fontSize = 10.sp,
+            color = TextMuted,
+            modifier = Modifier.width(34.dp)
+        )
+    }
+}
+
+@Composable
+fun DownloadProgressBanner(dlProgress: DownloadProgress, onCancel: () -> Unit) {
+    LaunchedEffect(dlProgress.isDone) {
+        if (dlProgress.isDone) {
+            delay(2500)
+            onCancel()
+        }
+    }
+    LaunchedEffect(dlProgress.error) {
+        if (dlProgress.error != null) {
+            delay(3500)
+            onCancel()
+        }
+    }
+
+    val bannerHeadline = when {
+        dlProgress.error != null -> "HATA: ${dlProgress.error}"
+        dlProgress.headline.isNotBlank() -> dlProgress.headline
+        dlProgress.isDone -> "✓ İNDİRME TAMAMLANDI"
+        else -> "YOUTUBE'DAN İNDİRİLİYOR"
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xFF141018))
+            .border(1.dp, if (dlProgress.error != null) Color(0xFFFF3B30) else AccentPink.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
+            .padding(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = bannerHeadline,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (dlProgress.isDone) AccentOrange else if (dlProgress.error != null) Color(0xFFFF3B30) else AccentPink
+                )
+                Text(
+                    text = dlProgress.title,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = TextWhite,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Text(
+                text = if (dlProgress.error != null) "!" else "%${dlProgress.percent}",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (dlProgress.error != null) Color(0xFFFF3B30) else AccentOrange
+            )
+            if (dlProgress.isRunning) {
+                Spacer(modifier = Modifier.width(6.dp))
+                IconButton(onClick = onCancel, modifier = Modifier.size(20.dp)) {
+                    Icon(Icons.Default.Close, contentDescription = "İptal", tint = TextMuted)
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(5.dp)
+                .clip(RoundedCornerShape(3.dp))
+                .background(Color(0xFF202024))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth((dlProgress.percent / 100f).coerceIn(0f, 1f))
+                    .fillMaxHeight()
+                    .background(Brush.horizontalGradient(listOf(AccentOrange, AccentPink, AccentPurple)))
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun YouTubeDownloadSheet(
+    onDismiss: () -> Unit,
+    onDownload: (SearchResult) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var query by remember { mutableStateOf("") }
+    var results by remember { mutableStateOf<List<SearchResult>>(emptyList()) }
+    var isLoading by remember { mutableStateOf(false) }
+    var hasSearched by remember { mutableStateOf(false) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = BgSurface,
+        dragHandle = { BottomSheetDefaults.DragHandle(color = BorderDark) }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 6.dp)
+                .fillMaxHeight(0.85f)
+        ) {
+            Text(
+                text = "ΛURNS • Müzik Ara ve İndir",
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                color = TextWhite
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("Şarkı veya sanatçı ara...", color = TextMuted, fontSize = 13.sp) },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(10.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = TextWhite,
+                        unfocusedTextColor = TextWhite,
+                        focusedBorderColor = AccentOrange,
+                        unfocusedBorderColor = BorderDark,
+                        focusedContainerColor = BgInput,
+                        unfocusedContainerColor = BgInput
+                    )
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Button(
+                    onClick = {
+                        if (query.isNotBlank() && !isLoading) {
+                            isLoading = true
+                            hasSearched = true
+                            scope.launch {
+                                results = InnertubeResolver.search(query)
+                                isLoading = false
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentOrange),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.height(50.dp)
+                ) {
+                    Text(
+                        text = if (isLoading) "Aranıyor" else "Ara",
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF050505)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            if (isLoading) {
+                Box(
+                    modifier = Modifier.fillMaxWidth().height(140.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator(color = AccentOrange, modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text("YouTube taranıyor...", color = TextMuted, fontSize = 12.sp)
+                    }
+                }
+            } else if (hasSearched && results.isEmpty()) {
+                Box(
+                    modifier = Modifier.fillMaxWidth().height(140.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("Sonuç bulunamadı.", color = TextDim, fontSize = 13.sp)
+                }
+            } else if (!hasSearched) {
+                Box(
+                    modifier = Modifier.fillMaxWidth().height(140.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("Şarkı veya sanatçı adı yazıp Ara'ya dokunun.", color = TextMuted, fontSize = 12.sp)
+                }
+            } else {
+                Text(
+                    text = "${results.size} sonuç bulundu • Dokunarak hemen indirebilirsiniz",
+                    color = TextMuted,
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(bottom = 6.dp)
+                )
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 24.dp)
+                ) {
+                    itemsIndexed(results, key = { _, item -> item.videoId }) { _, item ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onDownload(item) }
+                                .padding(vertical = 7.dp, horizontal = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(74.dp, 42.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(BgInput)
+                                    .border(0.5.dp, BorderDark, RoundedCornerShape(6.dp))
+                            ) {
+                                AsyncImage(
+                                    model = ImageRequest.Builder(LocalContext.current)
+                                        .data(item.thumbnailUrl)
+                                        .crossfade(false)
+                                        .size(160, 90)
+                                        .build(),
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                if (item.durationText.isNotBlank()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .padding(2.dp)
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(BgSurface.copy(alpha = 0.9f))
+                                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                                    ) {
+                                        Text(
+                                            text = item.durationText,
+                                            color = TextWhite,
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.width(10.dp))
+
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = item.title,
+                                    color = TextWhite,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = item.artist,
+                                    color = TextDim,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.width(6.dp))
+
+                            Surface(
+                                onClick = { onDownload(item) },
+                                shape = RoundedCornerShape(8.dp),
+                                color = AccentOrange
+                            ) {
+                                Text(
+                                    text = "İndir",
+                                    color = Color(0xFF050505),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                        HorizontalDivider(color = BorderDark, thickness = 0.5.dp)
+                    }
+                }
+            }
+        }
+    }
+}
