@@ -1,4 +1,4 @@
-1.9.0
+1.8.0
 https://aurns.pages.dev/Aurns.apk
 - Spotify Çalma Listesi İçe Aktarma (PC & APK): Spotify linkini yapıştır; ister indirerek ekle, ister indirmeden direkt akış olarak listeye ekleyip anında çal!
 - İndirmeden Listeye Ekleme (+ Liste): Arama sonuçlarını indirmeden doğrudan istediğin çalma listesine ekle ve istediğin an tek tıkla çal veya indir.
